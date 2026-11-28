@@ -1,0 +1,19 @@
+[package]
+name = "ariel"
+version = "0.1.0"
+edition = "2024"
+description = "Modular, lightweight, and secure Wayland login greeter for greetd"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+freedesktop_entry_parser = "0.4"
+greetd_ipc = { version = "0.10", features = ["tokio-codec"] }
+serde = { version = "1.0", features = ["derive"] }
+shlex = "2.0"
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+zeroize = "1.9"

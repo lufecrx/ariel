@@ -1,0 +1,22 @@
+[theme]
+name = "default"
+fallback_on_error = true
+
+[behavior]
+remember_last_user = true
+remember_last_session = true
+allow_manual_user = true
+time_format = "%H:%M"
+date_format = "%A, %B %d"
+locale = "en_US.UTF-8"
+
+[sessions]
+wayland_dirs = ["/usr/share/wayland-sessions"]
+x11_dirs = ["/usr/share/xsessions"]
+enable_x11 = false
+xsession_wrapper = ["startx", "/usr/bin/env"]
+use_uwsm = false
+
+[users]
+show_avatars = true
+hide_users = []
