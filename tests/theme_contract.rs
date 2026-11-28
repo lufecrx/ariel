@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use ariel::config::BehaviorConfig;
 use ariel::greetd::state_machine::{AuthUpdate, PromptMode};
+use ariel::system::power::PowerCapabilities;
 use ariel::system::sessions::{SessionEntry, SessionType};
 use ariel::system::users::SystemUser;
 use ariel::ui::UiError;
@@ -80,6 +81,8 @@ fn embedded_default_theme_compiles_and_satisfies_contract_v1() {
         time_text: "17:45".to_string(),
         date_text: "Saturday, November 28".to_string(),
         hostname: "cachyos-test".to_string(),
+        caps_lock: false,
+        power: PowerCapabilities::default(),
         fallback_notice: None,
     };
 
@@ -440,6 +443,8 @@ fn ui_handle_preserves_non_secret_state_across_instance_swaps() {
         time_text: "18:20".to_string(),
         date_text: "Saturday, November 28".to_string(),
         hostname: "cachy".to_string(),
+        caps_lock: false,
+        power: PowerCapabilities::default(),
         fallback_notice: Some("Temporary warning".to_string()),
     };
 

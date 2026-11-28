@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::config::BehaviorConfig;
 use crate::greetd::state_machine::AuthUpdate;
+use crate::system::power::PowerCapabilities;
 use crate::system::sessions::SessionEntry;
 use crate::system::users::SystemUser;
 use crate::ui::UiError;
@@ -103,6 +104,10 @@ pub struct InitialUiState {
     pub date_text: String,
     /// System hostname displayed in the top bar.
     pub hostname: String,
+    /// Initial Caps Lock LED state from sysfs.
+    pub caps_lock: bool,
+    /// Initial `systemd-logind` power capabilities.
+    pub power: PowerCapabilities,
     /// Optional warning shown when falling back from a broken external theme.
     pub fallback_notice: Option<String>,
 }
@@ -165,17 +170,17 @@ impl From<&InitialUiState> for UiStateSnapshot {
             time_text: initial.time_text.clone(),
             date_text: initial.date_text.clone(),
             hostname: initial.hostname.clone(),
-            caps_lock: false,
+            caps_lock: initial.caps_lock,
             auth_state: "idle".to_string(),
             prompt_mode: "none".to_string(),
             prompt_label: "Password".to_string(),
             status_message: String::new(),
             is_error: false,
             is_authenticating: false,
-            can_shutdown: false,
-            can_reboot: false,
-            can_suspend: false,
-            can_hibernate: false,
+            can_shutdown: initial.power.can_shutdown,
+            can_reboot: initial.power.can_reboot,
+            can_suspend: initial.power.can_suspend,
+            can_hibernate: initial.power.can_hibernate,
             fallback_notice: initial.fallback_notice.clone().unwrap_or_default(),
         }
     }
@@ -389,6 +394,8 @@ pub fn bind_callbacks(
         time_text: String::new(),
         date_text: String::new(),
         hostname: String::new(),
+        caps_lock: false,
+        power: PowerCapabilities::default(),
         fallback_notice: None,
     };
     let handle = UiHandle::new(instance, &dummy_initial);
@@ -676,6 +683,40 @@ pub fn push_clock_texts(handle: &UiHandle, time_text: String, date_text: String)
         };
         let _ = inst.set_property("time_text", Value::String(SharedString::from(time_text)));
         let _ = inst.set_property("date_text", Value::String(SharedString::from(date_text)));
+    });
+}
+
+/// Schedules a Caps Lock LED property update on the active Slint UI instance.
+pub fn push_caps_lock(handle: &UiHandle, caps_lock: bool) {
+    handle.mutate_snapshot(|snap| {
+        snap.caps_lock = caps_lock;
+    });
+
+    let handle = handle.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let weak = handle.current_weak();
+        let Some(inst) = weak.upgrade() else {
+            return;
+        };
+        let _ = inst.set_property("caps_lock", Value::Bool(caps_lock));
+    });
+}
+
+/// Schedules a non-fatal power status or error banner update on the active Slint UI instance.
+pub fn push_power_status(handle: &UiHandle, message: String, is_error: bool) {
+    handle.mutate_snapshot(|snap| {
+        snap.status_message = message.clone();
+        snap.is_error = is_error;
+    });
+
+    let handle = handle.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let weak = handle.current_weak();
+        let Some(inst) = weak.upgrade() else {
+            return;
+        };
+        let _ = inst.set_property("is_error", Value::Bool(is_error));
+        let _ = inst.set_property("status_message", Value::String(SharedString::from(message)));
     });
 }
 

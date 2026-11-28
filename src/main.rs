@@ -31,11 +31,15 @@ use ariel::greetd::protocol::{GreetdTransport, MockGreetdTransport, UnixGreetdTr
 use ariel::greetd::state_machine::{
     AuthSubmission, AuthUpdate, GreetdStateMachine, PamResponseInput,
 };
+use ariel::system::leds::read_system_caps_lock;
+use ariel::system::power::{
+    PowerActionKind, detect_system_power_capabilities, perform_system_power_action,
+};
 use ariel::system::sessions::{SessionEntry, build_launch_command, discover_sessions};
 use ariel::system::users::{SystemUser, discover_users};
 use ariel::ui::bridge::{
     InitialUiState, UiCommand, UiHandle, apply_initial_state, bind_callbacks_with_handle,
-    format_clock_texts, push_auth_update, push_clock_texts,
+    format_clock_texts, push_auth_update, push_caps_lock, push_clock_texts, push_power_status,
 };
 use ariel::ui::hot_reload::{run_hot_reload_loop, set_active_ui_instance, start_theme_watcher};
 use ariel::ui::loader::{load_greeter_ui, resolve_watch_dir};
@@ -125,7 +129,12 @@ fn main() -> ExitCode {
     };
 
     let sessions = discover_sessions(&config.sessions);
-    let users = runtime.block_on(discover_users(&config.users));
+    let (users, power) = runtime.block_on(async {
+        tokio::join!(
+            discover_users(&config.users),
+            detect_system_power_capabilities()
+        )
+    });
 
     let selected_user_index = resolve_initial_user_index(&users, &state, &config);
     let selected_session_index = resolve_initial_session_index(&sessions, &state, &config);
@@ -146,6 +155,7 @@ fn main() -> ExitCode {
 
     let (time_text, date_text) = format_clock_texts(Local::now(), &config.behavior);
     let hostname = read_hostname();
+    let caps_lock = read_system_caps_lock();
 
     let initial_state = InitialUiState {
         users,
@@ -156,6 +166,8 @@ fn main() -> ExitCode {
         time_text: time_text.clone(),
         date_text: date_text.clone(),
         hostname,
+        caps_lock,
+        power,
         fallback_notice: loaded_ui.fallback_notice,
     };
 
@@ -178,6 +190,12 @@ fn main() -> ExitCode {
     let behavior_cfg = config.behavior.clone();
     runtime.spawn(async move {
         run_clock_loop(clock_handle, behavior_cfg, time_text, date_text).await;
+    });
+
+    // Best-effort sysfs Caps Lock LED monitor running off the main UI thread.
+    let leds_handle = ui_handle.clone();
+    runtime.spawn(async move {
+        run_caps_lock_loop(leds_handle, caps_lock).await;
     });
 
     // Dedicated authentication and session orchestration task.
@@ -326,6 +344,20 @@ async fn run_clock_loop(
     }
 }
 
+async fn run_caps_lock_loop(handle: UiHandle, mut last_caps: bool) {
+    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        ticker.tick().await;
+        let next_caps = read_system_caps_lock();
+        if next_caps != last_caps {
+            last_caps = next_caps;
+            push_caps_lock(&handle, next_caps);
+        }
+    }
+}
+
 async fn run_backend_loop<T: GreetdTransport>(
     handle: UiHandle,
     mut cmd_rx: UnboundedReceiver<UiCommand>,
@@ -350,6 +382,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                     .ok()
                     .and_then(|idx| sessions.get(idx))
                 else {
+                    drop(initial_secret);
                     push_auth_update(
                         &handle,
                         AuthUpdate::Failed {
@@ -363,6 +396,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                 let launch = match build_launch_command(session, &config.sessions) {
                     Ok(spec) => spec,
                     Err(err) => {
+                        drop(initial_secret);
                         push_auth_update(
                             &handle,
                             AuthUpdate::Failed {
@@ -454,11 +488,41 @@ async fn run_backend_loop<T: GreetdTransport>(
                 debug!(session_index = index, "updated active session index");
             }
             UiCommand::PowerAction { action } => {
-                info!(
-                    action = %action,
-                    "power action requested (systemd-logind integration scheduled for Phase 4)"
+                handle_power_action(&handle, &action, mock_mode).await;
+            }
+        }
+    }
+}
+
+async fn handle_power_action(handle: &UiHandle, raw_action: &str, mock_mode: bool) {
+    if mock_mode {
+        match PowerActionKind::parse(raw_action) {
+            Ok(kind) => {
+                info!(action = %kind, "simulated power action in --mock mode");
+                push_power_status(
+                    handle,
+                    format!("Mock power action simulated: {kind}"),
+                    false,
                 );
             }
+            Err(err) => {
+                warn!(error = %err, "ignored invalid power action in --mock mode");
+                push_power_status(handle, err.to_string(), true);
+            }
+        }
+        return;
+    }
+
+    match perform_system_power_action(raw_action).await {
+        Ok(kind) => {
+            info!(action = %kind, "executed systemd-logind power action");
+            if matches!(kind, PowerActionKind::Suspend | PowerActionKind::Hibernate) {
+                push_power_status(handle, String::new(), false);
+            }
+        }
+        Err(err) => {
+            warn!(action = raw_action, error = %err, "systemd-logind power action failed");
+            push_power_status(handle, err.to_string(), true);
         }
     }
 }
