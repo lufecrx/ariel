@@ -5,11 +5,28 @@ edition = "2024"
 description = "Modular, lightweight, and secure Wayland login greeter for greetd"
 
 [dependencies]
+chrono = { version = "0.4", features = ["unstable-locales"] }
 clap = { version = "4.6", features = ["derive"] }
 freedesktop_entry_parser = "0.4"
 greetd_ipc = { version = "0.10", features = ["tokio-codec"] }
+include_dir = "0.7"
 serde = { version = "1.0", features = ["derive"] }
 shlex = "2.0"
+slint = { version = "1.19", default-features = false, features = [
+    "compat-1-18",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+] }
+slint-interpreter = { version = "1.19", default-features = false, features = [
+    "compat-1-18",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+] }
+spin_on = "0.1"
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 toml = "1.2"

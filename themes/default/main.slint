@@ -1,0 +1,839 @@
+export struct UserInfo {
+    username: string,
+    display_name: string,
+    avatar: image,
+    has_avatar: bool,
+}
+
+export struct SessionInfo {
+    id: string,
+    name: string,
+    session_type: string,
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.primary ? #5e81ac : #ffffff1f;
+    background: !root.enabled
+        ? #ffffff10
+        : root.primary
+            ? (btn-touch.pressed ? #4c6f98 : (btn-touch.has-hover || btn-focus.has-focus ? #6e94c2 : #5e81ac))
+            : (btn-touch.pressed ? #ffffff24 : (btn-touch.has-hover || btn-focus.has-focus ? #ffffff1a : #ffffff12));
+
+    animate background { duration: 120ms; }
+
+    btn-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    btn-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Text {
+        text: root.label;
+        color: root.enabled ? #eef2f8 : #98a2b3;
+        font-size: 14px;
+        font-weight: root.primary ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component PowerChip inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-commands;
+    in property <bool> danger: false;
+    callback triggered();
+
+    height: 34px;
+    min-width: 96px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: chip-focus.has-focus ? #7aa2f7 : #ffffff18;
+    background: chip-touch.pressed
+        ? (root.danger ? #d9534f44 : #ffffff22)
+        : (chip-touch.has-hover || chip-focus.has-focus ? (root.danger ? #d9534f29 : #ffffff18) : #ffffff0c);
+
+    animate background { duration: 120ms; }
+
+    chip-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.triggered();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    chip-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.triggered();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+
+            Path {
+                width: 15px;
+                height: 15px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-commands;
+                fill: transparent;
+                stroke: root.danger ? #f7768e : #cdd6f4;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.danger ? #f7768e : #d8dee9;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component GreeterWindow inherits Window {
+    // Contract v1: backend-injected properties
+    in property <[UserInfo]> users;
+    in property <[SessionInfo]> sessions;
+    in property <int> selected_user_index: 0;
+    in property <int> selected_session_index: 0;
+    in property <bool> allow_manual_user: true;
+
+    in property <string> time_text: "00:00";
+    in property <string> date_text: "";
+    in property <string> hostname: "localhost";
+    in property <bool> caps_lock: false;
+
+    in property <string> auth_state: "idle";
+    in property <string> prompt_mode: "none";
+    in property <string> prompt_label: "Password";
+    in property <string> status_message: "";
+    in property <bool> is_error: false;
+    in property <bool> is_authenticating: false;
+
+    in property <bool> can_shutdown: false;
+    in property <bool> can_reboot: false;
+    in property <bool> can_suspend: false;
+    in property <bool> can_hibernate: false;
+
+    in property <string> fallback_notice: "";
+
+    // Contract v1: required in-out property so backend can zeroize/clear UI buffers
+    in-out property <string> input_value: "";
+
+    // Contract v1: callbacks
+    callback submit_login(string, string, int);
+    callback submit_auth_response(string);
+    callback cancel_login();
+    callback select_user(int);
+    callback select_session(int);
+    callback power_action(string);
+
+    // Theme-local UI state
+    private property <bool> manual_user_mode: false;
+    private property <bool> reveal_secret: false;
+    private property <string> manual_username: "";
+
+    private property <bool> has_selected_user:
+        root.selected_user_index >= 0 && root.selected_user_index < root.users.length;
+    private property <bool> using_manual_user:
+        root.allow_manual_user && (root.users.length == 0 || root.manual_user_mode || !root.has_selected_user);
+    private property <string> active_username:
+        root.using_manual_user
+            ? root.manual_username
+            : (root.has_selected_user ? root.users[root.selected_user_index].username : "");
+    private property <string> active_display_name:
+        root.using_manual_user
+            ? (root.manual_username == "" ? "Manual Login" : root.manual_username)
+            : (root.has_selected_user ? root.users[root.selected_user_index].display_name : "User");
+    private property <bool> has_selected_session:
+        root.selected_session_index >= 0 && root.selected_session_index < root.sessions.length;
+    private property <string> active_session_label:
+        root.has_selected_session
+            ? (root.sessions[root.selected_session_index].name + " (" + root.sessions[root.selected_session_index].session_type + ")")
+            : "No sessions found";
+
+    function submit-current() {
+        if (root.is_authenticating) {
+            return;
+        }
+        if (root.auth_state == "prompting") {
+            root.submit_auth_response(root.input_value);
+        } else {
+            if (root.active_username == "") {
+                username-input.focus();
+                return;
+            }
+            root.submit_login(root.active_username, root.input_value, root.selected_session_index);
+        }
+    }
+
+    title: "Ariel Greeter";
+    min-width: 640px;
+    min-height: 480px;
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    background: @linear-gradient(145deg, #0b101b 0%, #11192b 50%, #162238 100%);
+    forward-focus: primary-input;
+
+    init => {
+        if (root.users.length == 0 && root.allow_manual_user) {
+            username-input.focus();
+        }
+    }
+
+    // Subtle ambient geometric accents
+    Rectangle {
+        x: parent.width * 0.12;
+        y: parent.height * 0.14;
+        width: 340px;
+        height: 340px;
+        border-radius: 170px;
+        background: @radial-gradient(circle, #5e81ac22 0%, #5e81ac00 70%);
+    }
+
+    Rectangle {
+        x: parent.width * 0.68;
+        y: parent.height * 0.56;
+        width: 400px;
+        height: 400px;
+        border-radius: 200px;
+        background: @radial-gradient(circle, #88c0d01a 0%, #88c0d000 70%);
+    }
+
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel_login();
+                primary-input.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 28px;
+            spacing: 16px;
+
+            // Top bar: hostname on left, fallback banner in middle, clock/date on right
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 16px;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 9px;
+                        background: #ffffff0e;
+                        border-width: 1px;
+                        border-color: #ffffff18;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm5 14h6m-3-2v2";
+                                    fill: transparent;
+                                    stroke: #88c0d0;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                            }
+
+                            Text {
+                                text: root.hostname;
+                                color: #d8dee9;
+                                font-size: 13px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if (root.fallback_notice != ""): VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+
+                    Rectangle {
+                        max-width: 560px;
+                        min-height: 34px;
+                        border-radius: 9px;
+                        background: #ebcb8b22;
+                        border-width: 1px;
+                        border-color: #ebcb8b77;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+
+                                Path {
+                                    width: 16px;
+                                    height: 16px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z";
+                                    fill: transparent;
+                                    stroke: #ebcb8b;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                            }
+
+                            Text {
+                                text: root.fallback_notice;
+                                color: #f4dfb4;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.time_text;
+                        color: #eceff4;
+                        font-size: 28px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                    }
+
+                    Text {
+                        text: root.date_text;
+                        color: #a5b0c4;
+                        font-size: 13px;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+
+            // Center login card
+            VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: 420px;
+                        border-radius: 18px;
+                        background: #141c2ecc;
+                        border-width: 1px;
+                        border-color: root.is_error ? #bf616acc : #ffffff24;
+                        drop-shadow-blur: 32px;
+                        drop-shadow-color: #00000088;
+                        drop-shadow-offset-y: 12px;
+
+                        animate border-color { duration: 150ms; }
+
+                        VerticalLayout {
+                            padding: 28px;
+                            spacing: 18px;
+
+                            // Avatar + Active User Header
+                            HorizontalLayout {
+                                spacing: 14px;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 56px;
+                                    height: 56px;
+                                    border-radius: 28px;
+                                    clip: true;
+                                    background: #5e81ac33;
+                                    border-width: 1px;
+                                    border-color: #88c0d055;
+
+                                    if (!root.using_manual_user && root.has_selected_user && root.users[root.selected_user_index].has_avatar): Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: root.users[root.selected_user_index].avatar;
+                                        image-fit: cover;
+                                    }
+
+                                    if (root.using_manual_user || !root.has_selected_user || !root.users[root.selected_user_index].has_avatar): Path {
+                                        width: 26px;
+                                        height: 26px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z";
+                                        fill: transparent;
+                                        stroke: #88c0d0;
+                                        stroke-width: 2px;
+                                        stroke-line-cap: round;
+                                        stroke-line-join: round;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+
+                                    Text {
+                                        text: root.active_display_name;
+                                        color: #eceff4;
+                                        font-size: 19px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: root.using_manual_user
+                                            ? "Enter account username"
+                                            : ("@" + root.active_username);
+                                        color: #9aa5b8;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            // User selector chips (when multiple users or manual entry toggle available)
+                            if (root.users.length > 1 || (root.allow_manual_user && root.users.length > 0)): HorizontalLayout {
+                                spacing: 8px;
+
+                                for user[idx] in root.users: Rectangle {
+                                    height: 30px;
+                                    horizontal-stretch: 1;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: (!root.using_manual_user && idx == root.selected_user_index) ? #88c0d0 : #ffffff18;
+                                    background: (!root.using_manual_user && idx == root.selected_user_index)
+                                        ? #5e81ac44
+                                        : (user-touch.has-hover ? #ffffff16 : #ffffff0a);
+
+                                    user-touch := TouchArea {
+                                        enabled: !root.is_authenticating;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.manual_user_mode = false;
+                                            root.select_user(idx);
+                                            primary-input.focus();
+                                        }
+                                    }
+
+                                    Text {
+                                        text: user.username;
+                                        color: #e5e9f0;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if (root.allow_manual_user && root.users.length > 0): Rectangle {
+                                    height: 30px;
+                                    min-width: 72px;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: root.using_manual_user ? #88c0d0 : #ffffff18;
+                                    background: root.using_manual_user ? #5e81ac44 : (other-touch.has-hover ? #ffffff16 : #ffffff0a);
+
+                                    other-touch := TouchArea {
+                                        enabled: !root.is_authenticating;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.manual_user_mode = !root.manual_user_mode;
+                                            if (root.manual_user_mode) {
+                                                username-input.focus();
+                                            } else {
+                                                primary-input.focus();
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Other";
+                                        color: #d8dee9;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Manual username field (collapses to 0px when hidden so `username-input` stays focusable by id)
+                            VerticalLayout {
+                                spacing: 0px;
+
+                                Rectangle {
+                                    visible: root.using_manual_user;
+                                    height: root.using_manual_user ? 82px : 0px;
+                                    clip: true;
+
+                                    VerticalLayout {
+                                        padding-bottom: 18px;
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "Username";
+                                            color: #a5b0c4;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                        }
+
+                                        Rectangle {
+                                            height: 42px;
+                                            border-radius: 10px;
+                                            background: #0d1320cc;
+                                            border-width: 1px;
+                                            border-color: username-input.has-focus ? #88c0d0 : #ffffff22;
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+
+                                                username-input := TextInput {
+                                                    text <=> root.manual_username;
+                                                    enabled: root.using_manual_user && !root.is_authenticating && root.auth_state != "prompting";
+                                                    single-line: true;
+                                                    color: #eceff4;
+                                                    font-size: 14px;
+                                                    vertical-alignment: center;
+                                                    selection-background-color: #5e81ac;
+                                                    selection-foreground-color: #eceff4;
+
+                                                    accepted => {
+                                                        primary-input.focus();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Primary password / PAM response input
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: root.prompt_label == "" ? "Password" : root.prompt_label;
+                                            color: #a5b0c4;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                        }
+
+                                        if (root.caps_lock): Text {
+                                            text: "CAPS LOCK";
+                                            color: #ebcb8b;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 44px;
+                                        border-radius: 10px;
+                                        background: #0d1320cc;
+                                        border-width: 1px;
+                                        border-color: root.is_error
+                                            ? #bf616a
+                                            : (primary-input.has-focus ? #88c0d0 : #ffffff22);
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 8px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+
+                                                Path {
+                                                    width: 16px;
+                                                    height: 16px;
+                                                    viewbox-width: 24;
+                                                    viewbox-height: 24;
+                                                    commands: "M19 11H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2zM7 11V7a5 5 0 0 1 10 0v4";
+                                                    fill: transparent;
+                                                    stroke: #88c0d0;
+                                                    stroke-width: 2px;
+                                                    stroke-line-cap: round;
+                                                    stroke-line-join: round;
+                                                }
+                                            }
+
+                                            primary-input := TextInput {
+                                                horizontal-stretch: 1;
+                                                text <=> root.input_value;
+                                                enabled: !root.is_authenticating && root.prompt_mode != "info";
+                                                single-line: true;
+                                                input-type: (root.reveal_secret || (root.auth_state == "prompting" && root.prompt_mode == "visible"))
+                                                    ? InputType.text
+                                                    : InputType.password;
+                                                color: #eceff4;
+                                                font-size: 14px;
+                                                vertical-alignment: center;
+                                                selection-background-color: #5e81ac;
+                                                selection-foreground-color: #eceff4;
+
+                                                accepted => {
+                                                    root.submit-current();
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+
+                                                Rectangle {
+                                                    width: 30px;
+                                                    height: 30px;
+                                                    border-radius: 7px;
+                                                    background: eye-touch.has-hover ? #ffffff18 : transparent;
+
+                                                    eye-touch := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            root.reveal_secret = !root.reveal_secret;
+                                                        }
+                                                    }
+
+                                                    Path {
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        viewbox-width: 24;
+                                                        viewbox-height: 24;
+                                                        commands: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zm11 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6z";
+                                                        fill: transparent;
+                                                        stroke: root.reveal_secret ? #88c0d0 : #9aa5b8;
+                                                        stroke-width: 2px;
+                                                        stroke-line-cap: round;
+                                                        stroke-line-join: round;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // PAM status / error message
+                            if (root.status_message != ""): Rectangle {
+                                min-height: 32px;
+                                border-radius: 8px;
+                                background: root.is_error ? #bf616a26 : #88c0d01e;
+                                border-width: 1px;
+                                border-color: root.is_error ? #bf616a77 : #88c0d055;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+
+                                    Text {
+                                        text: root.status_message;
+                                        color: root.is_error ? #f3a6ad : #d8dee9;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Session selector row
+                            Rectangle {
+                                height: 38px;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: session-focus.has-focus ? #88c0d0 : #ffffff18;
+                                background: session-touch.has-hover ? #ffffff14 : #ffffff0a;
+
+                                session-focus := FocusScope {
+                                    enabled: !root.is_authenticating && root.sessions.length > 1;
+                                    key-pressed(event) => {
+                                        if ((event.text == Key.Return || event.text == " ") && root.sessions.length > 0) {
+                                            root.select_session(Math.mod(root.selected_session_index + 1, root.sessions.length));
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                }
+
+                                session-touch := TouchArea {
+                                    enabled: !root.is_authenticating && root.sessions.length > 1;
+                                    mouse-cursor: root.sessions.length > 1 ? pointer : default;
+                                    clicked => {
+                                        if (root.sessions.length > 0) {
+                                            root.select_session(Math.mod(root.selected_session_index + 1, root.sessions.length));
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "Session: " + root.active_session_label;
+                                        color: #d8dee9;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if (root.sessions.length > 1): Text {
+                                        text: "Switch";
+                                        color: #88c0d0;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Primary actions
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                if (root.auth_state == "prompting" || root.is_authenticating): ActionButton {
+                                    horizontal-stretch: 1;
+                                    label: "Cancel";
+                                    enabled: true;
+                                    primary: false;
+                                    clicked => {
+                                        root.cancel_login();
+                                        primary-input.focus();
+                                    }
+                                }
+
+                                ActionButton {
+                                    horizontal-stretch: 2;
+                                    label: root.is_authenticating
+                                        ? "Signing in..."
+                                        : (root.auth_state == "prompting" ? "Continue" : "Sign In");
+                                    enabled: !root.is_authenticating && root.prompt_mode != "info";
+                                    primary: true;
+                                    clicked => {
+                                        root.submit-current();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom bar: power actions + keyboard hint
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                Text {
+                    text: "Enter: Sign in  •  Esc: Cancel  •  Tab: Navigate";
+                    color: #7d899e;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if (root.can_suspend): PowerChip {
+                        label: "Suspend";
+                        icon-commands: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z";
+                        triggered => {
+                            root.power_action("suspend");
+                        }
+                    }
+
+                    if (root.can_hibernate): PowerChip {
+                        label: "Hibernate";
+                        icon-commands: "M12 2v20M4.93 4.93l14.14 14.14M2 12h20M4.93 19.07L19.07 4.93";
+                        triggered => {
+                            root.power_action("hibernate");
+                        }
+                    }
+
+                    if (root.can_reboot): PowerChip {
+                        label: "Reboot";
+                        icon-commands: "M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
+                        triggered => {
+                            root.power_action("reboot");
+                        }
+                    }
+
+                    if (root.can_shutdown): PowerChip {
+                        label: "Shut Down";
+                        danger: true;
+                        icon-commands: "M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10";
+                        triggered => {
+                            root.power_action("shutdown");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

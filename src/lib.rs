@@ -15,3 +15,4 @@
 pub mod config;
 pub mod greetd;
 pub mod system;
+pub mod ui;

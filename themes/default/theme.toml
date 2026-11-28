@@ -1,0 +1,6 @@
+contract_version = 1
+name = "Ariel Default"
+version = "0.1.0"
+author = "Ariel Contributors"
+description = "Minimalist default theme for Ariel"
+entry = "main.slint"
