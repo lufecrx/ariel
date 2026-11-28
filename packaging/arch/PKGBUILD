@@ -1,0 +1,83 @@
+# Maintainer: lufecrx <luizfelipecrx@gmail.com>
+
+pkgname=ariel
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Modular, lightweight, and secure Wayland login greeter for greetd using Slint'
+arch=('x86_64' 'aarch64')
+url='https://github.com/lufecrx/ariel'
+license=('MIT')
+depends=(
+    'cage'
+    'fontconfig'
+    'freetype2'
+    'gcc-libs'
+    'glibc'
+    'greetd'
+    'libglvnd'
+    'libxkbcommon'
+    'wayland'
+)
+makedepends=('cargo')
+optdepends=(
+    'accountsservice: cached user list and avatar discovery'
+    'polkit: optional non-interactive greeter power actions'
+    'uwsm: wrap Wayland sessions via uwsm start'
+    'xorg-xinit: startx wrapper support for X11 sessions'
+)
+backup=('etc/ariel/config.toml')
+install=ariel.install
+options=('!lto')
+# Replace 'SKIP' with tag tarball SHA256 (`updpkgsums`) once v${pkgver} is published.
+source=(
+    "${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
+    'ariel.sysusers'
+    'ariel.tmpfiles'
+)
+sha256sums=(
+    'SKIP'
+    '896b7c9b5ec9c9c5795842db9b0f0d792b9d0ceda35891c5c169a9150795b8d1'
+    'fdf310b1db9ac219cf7110c8365b310ae03786b53724f9341921f5457e9aef11'
+)
+
+prepare() {
+    cd "${pkgname}-${pkgver}"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "${pkgname}-${pkgver}"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+check() {
+    cd "${pkgname}-${pkgver}"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo test --frozen
+}
+
+package() {
+    cd "${pkgname}-${pkgver}"
+
+    install -Dm755 "target/release/${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
+    install -Dm644 "config/config.example.toml" "${pkgdir}/etc/${pkgname}/config.toml"
+
+    # Install built-in theme to `/usr/share/ariel/themes/default/` (755 dirs, 644 files).
+    find themes/default -type d -exec install -d -m755 "${pkgdir}/usr/share/${pkgname}/{}" \;
+    find themes/default -type f -exec install -Dm644 "{}" "${pkgdir}/usr/share/${pkgname}/{}" \;
+
+    install -Dm644 "${srcdir}/ariel.sysusers" "${pkgdir}/usr/lib/sysusers.d/${pkgname}.conf"
+    install -Dm644 "${srcdir}/ariel.tmpfiles" "${pkgdir}/usr/lib/tmpfiles.d/${pkgname}.conf"
+
+    install -Dm644 \
+        README.md \
+        docs/THEME_AUTHOR_GUIDE.md \
+        config/greetd-config.example.toml \
+        config/50-ariel-greeter.rules \
+        -t "${pkgdir}/usr/share/doc/${pkgname}/"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

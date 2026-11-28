@@ -1,0 +1,12 @@
+# Example `/etc/greetd/config.toml` launching Ariel inside `cage` on VT1.
+
+[terminal]
+vt = 1
+
+[default_session]
+# Single-window Wayland kiosk compositor on the active/last connected display.
+command = "cage -s -m last -- /usr/bin/ariel"
+user = "greeter"
+
+# Fallback for VMs or GPUs without working OpenGL/EGL acceleration:
+# command = "env SLINT_BACKEND=winit-software cage -s -m last -- /usr/bin/ariel"

@@ -374,3 +374,30 @@ fn config_loading_atomic_state_and_theme_path_traversal_protection() {
         Err(ConfigError::InvalidThemePath { .. })
     ));
 }
+
+#[test]
+fn example_configs_parse_cleanly_and_match_defaults() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    let config_example = manifest_dir.join("config/config.example.toml");
+    let parsed_cfg = Config::load(Some(&config_example)).unwrap();
+    assert_eq!(parsed_cfg, Config::default());
+
+    let greetd_example = manifest_dir.join("config/greetd-config.example.toml");
+    let greetd_raw = fs::read_to_string(&greetd_example).unwrap();
+    let greetd_toml: toml::Value = toml::from_str(&greetd_raw).unwrap();
+    assert_eq!(
+        greetd_toml
+            .get("terminal")
+            .and_then(|t| t.get("vt"))
+            .and_then(toml::Value::as_integer),
+        Some(1)
+    );
+    assert_eq!(
+        greetd_toml
+            .get("default_session")
+            .and_then(|d| d.get("user"))
+            .and_then(toml::Value::as_str),
+        Some("greeter")
+    );
+}

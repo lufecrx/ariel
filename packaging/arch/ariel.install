@@ -1,0 +1,25 @@
+post_install() {
+    cat <<'EOF'
+==> Ariel has been installed.
+==>
+==> 1. Configure /etc/greetd/config.toml to launch Ariel inside cage, e.g.:
+==>      cp /usr/share/doc/ariel/greetd-config.example.toml /etc/greetd/config.toml
+==>
+==> 2. Customize /etc/ariel/config.toml if desired.
+==>
+==> 3. Optional: if `systemd-logind` power buttons are hidden under your host
+==>    Polkit policy, install the example Polkit rule:
+==>      install -Dm644 /usr/share/doc/ariel/50-ariel-greeter.rules \
+==>        /etc/polkit-1/rules.d/50-ariel-greeter.rules
+==>
+==> 4. Enable greetd for graphical boot:
+==>      systemctl enable greetd.service
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Review /etc/ariel/config.toml against upstream defaults if upgrading
+==> across Contract or configuration changes.
+EOF
+}

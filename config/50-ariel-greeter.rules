@@ -1,0 +1,27 @@
+// Optional Polkit rule allowing the local `greeter` user to trigger
+// systemd-logind power actions from Ariel's login screen without an interactive
+// Polkit authentication agent.
+//
+// Install to `/etc/polkit-1/rules.d/50-ariel-greeter.rules` only if your host
+// requires explicit authorization (e.g., when `CanPowerOff` returns "challenge").
+polkit.addRule(function(action, subject) {
+    if (
+        subject.user === "greeter" &&
+        subject.local &&
+        subject.active &&
+        (
+            action.id === "org.freedesktop.login1.power-off" ||
+            action.id === "org.freedesktop.login1.reboot" ||
+            action.id === "org.freedesktop.login1.suspend" ||
+            action.id === "org.freedesktop.login1.hibernate"
+            // Optional: uncomment below to allow power actions while another
+            // local or background session is also open:
+            // || action.id === "org.freedesktop.login1.power-off-multiple-sessions"
+            // || action.id === "org.freedesktop.login1.reboot-multiple-sessions"
+            // || action.id === "org.freedesktop.login1.suspend-multiple-sessions"
+            // || action.id === "org.freedesktop.login1.hibernate-multiple-sessions"
+        )
+    ) {
+        return polkit.Result.YES;
+    }
+});

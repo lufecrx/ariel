@@ -1,22 +1,35 @@
+# Global configuration file for Ariel (`/etc/ariel/config.toml`).
+# All settings shown below match Ariel's compiled-in defaults.
+
 [theme]
+# Theme directory name under `/usr/share/ariel/themes/` or an explicit absolute path.
 name = "default"
+# Fall back seamlessly to the embedded default theme if the external theme fails to compile or validate.
 fallback_on_error = true
 
 [behavior]
+# Persist last authenticated username and last selected session in `/var/lib/ariel/state.toml`.
 remember_last_user = true
 remember_last_session = true
+# Allow typing a username manually in addition to selecting discovered accounts.
 allow_manual_user = true
+# Clock and date `chrono` strftime formats + preferred locale (falls back gracefully to POSIX/C).
 time_format = "%H:%M"
 date_format = "%A, %B %d"
 locale = "en_US.UTF-8"
 
 [sessions]
+# Directories scanned for XDG `.desktop` session files.
 wayland_dirs = ["/usr/share/wayland-sessions"]
 x11_dirs = ["/usr/share/xsessions"]
+# X11 sessions remain disabled unless explicitly enabled with a valid `xsession_wrapper`.
 enable_x11 = false
 xsession_wrapper = ["startx", "/usr/bin/env"]
+# Wrap Wayland session commands with `["uwsm", "start", "--"]` when `uwsm` is on `$PATH`.
 use_uwsm = false
 
 [users]
+# Resolve avatars via AccountsService `IconFile` or `/usr/share/pixmaps/faces/`.
 show_avatars = true
+# Usernames excluded from the displayed user list (e.g., `["root"]`).
 hide_users = []

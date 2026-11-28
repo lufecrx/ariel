@@ -3,6 +3,8 @@ name = "ariel"
 version = "0.1.0"
 edition = "2024"
 description = "Modular, lightweight, and secure Wayland login greeter for greetd"
+license = "MIT"
+repository = "https://github.com/lufecrx/ariel"
 
 [dependencies]
 chrono = { version = "0.4", features = ["unstable-locales"] }
