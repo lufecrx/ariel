@@ -1,6 +1,7 @@
 //! Thread-safe bridge between the main-thread Slint `ComponentInstance` and the Tokio backend.
 
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local, Locale};
 use slint::{ModelRc, VecModel, Weak};
@@ -106,84 +107,268 @@ pub struct InitialUiState {
     pub fallback_notice: Option<String>,
 }
 
+/// Non-secret snapshot of UI properties preserved across `--hot-reload` swaps.
+///
+/// Intentionally omits `input_value` and any credentials.
+#[derive(Debug, Clone)]
+pub struct UiStateSnapshot {
+    /// Discovered UNIX users.
+    pub users: Arc<Vec<SystemUser>>,
+    /// Discovered Wayland/X11 sessions.
+    pub sessions: Arc<Vec<SessionEntry>>,
+    /// Active user index (`-1` when empty).
+    pub selected_user_index: i32,
+    /// Active session index (`-1` when empty).
+    pub selected_session_index: i32,
+    /// Whether manual username input is allowed.
+    pub allow_manual_user: bool,
+    /// Formatted clock text.
+    pub time_text: String,
+    /// Formatted date text.
+    pub date_text: String,
+    /// System hostname.
+    pub hostname: String,
+    /// Caps Lock LED state.
+    pub caps_lock: bool,
+    /// Authentication state (`"idle"` | `"prompting"` | `"authenticating"` | `"error"` | `"success"`).
+    pub auth_state: String,
+    /// Prompt mode (`"none"` | `"visible"` | `"secret"` | `"info"`).
+    pub prompt_mode: String,
+    /// Active PAM prompt label.
+    pub prompt_label: String,
+    /// PAM or diagnostic status message.
+    pub status_message: String,
+    /// Error highlight flag.
+    pub is_error: bool,
+    /// Authentication spinner flag.
+    pub is_authenticating: bool,
+    /// Power capability flags.
+    pub can_shutdown: bool,
+    /// Power capability flags.
+    pub can_reboot: bool,
+    /// Power capability flags.
+    pub can_suspend: bool,
+    /// Power capability flags.
+    pub can_hibernate: bool,
+    /// Fallback or hot-reload error notice banner text.
+    pub fallback_notice: String,
+}
+
+impl From<&InitialUiState> for UiStateSnapshot {
+    fn from(initial: &InitialUiState) -> Self {
+        Self {
+            users: Arc::new(initial.users.clone()),
+            sessions: Arc::new(initial.sessions.clone()),
+            selected_user_index: initial.selected_user_index,
+            selected_session_index: initial.selected_session_index,
+            allow_manual_user: initial.allow_manual_user,
+            time_text: initial.time_text.clone(),
+            date_text: initial.date_text.clone(),
+            hostname: initial.hostname.clone(),
+            caps_lock: false,
+            auth_state: "idle".to_string(),
+            prompt_mode: "none".to_string(),
+            prompt_label: "Password".to_string(),
+            status_message: String::new(),
+            is_error: false,
+            is_authenticating: false,
+            can_shutdown: false,
+            can_reboot: false,
+            can_suspend: false,
+            can_hibernate: false,
+            fallback_notice: initial.fallback_notice.clone().unwrap_or_default(),
+        }
+    }
+}
+
+struct UiSlot {
+    weak: Weak<ComponentInstance>,
+    snapshot: UiStateSnapshot,
+}
+
+impl std::fmt::Debug for UiSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiSlot")
+            .field("weak", &"<Weak<ComponentInstance>>")
+            .field("snapshot", &self.snapshot)
+            .finish()
+    }
+}
+
+/// Thread-safe handle pointing to the currently active Slint `ComponentInstance`
+/// and caching non-secret UI state across `--hot-reload` instance swaps.
+#[derive(Clone)]
+pub struct UiHandle {
+    slot: Arc<Mutex<UiSlot>>,
+}
+
+impl std::fmt::Debug for UiHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiHandle")
+            .field("slot", &self.slot)
+            .finish()
+    }
+}
+
+impl UiHandle {
+    /// Creates a new handle wrapping `instance` and `initial` state.
+    pub fn new(instance: &ComponentInstance, initial: &InitialUiState) -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(UiSlot {
+                weak: instance.as_weak(),
+                snapshot: UiStateSnapshot::from(initial),
+            })),
+        }
+    }
+
+    /// Returns a cloned snapshot of the current non-secret UI state.
+    pub fn snapshot(&self) -> UiStateSnapshot {
+        match self.slot.lock() {
+            Ok(guard) => guard.snapshot.clone(),
+            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
+        }
+    }
+
+    /// Returns the latest `Weak<ComponentInstance>` target.
+    pub fn current_weak(&self) -> Weak<ComponentInstance> {
+        match self.slot.lock() {
+            Ok(guard) => guard.weak.clone(),
+            Err(poisoned) => poisoned.into_inner().weak.clone(),
+        }
+    }
+
+    /// Swaps the active `Weak<ComponentInstance>` and resets `fallback_notice` after a clean reload.
+    pub fn swap_instance(&self, next_weak: Weak<ComponentInstance>, fallback_notice: String) {
+        let mut guard = match self.slot.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.weak = next_weak;
+        guard.snapshot.fallback_notice = fallback_notice;
+    }
+
+    /// Updates the cached `fallback_notice` and pushes it to the live UI window.
+    pub fn push_fallback_notice(&self, notice: String) {
+        {
+            let mut guard = match self.slot.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.snapshot.fallback_notice = notice.clone();
+        }
+
+        let handle = self.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let weak = handle.current_weak();
+            if let Some(inst) = weak.upgrade() {
+                let _ =
+                    inst.set_property("fallback_notice", Value::String(SharedString::from(notice)));
+            }
+        });
+    }
+
+    fn mutate_snapshot(&self, mutator: impl FnOnce(&mut UiStateSnapshot)) {
+        let mut guard = match self.slot.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        mutator(&mut guard.snapshot);
+    }
+}
+
 /// Populates all Contract v1 startup properties on the main UI thread.
 pub fn apply_initial_state(
     instance: &ComponentInstance,
     initial: &InitialUiState,
 ) -> Result<(), UiError> {
+    let snapshot = UiStateSnapshot::from(initial);
+    apply_snapshot(instance, &snapshot)
+}
+
+/// Applies a full [`UiStateSnapshot`] onto `instance` on the main UI thread.
+pub fn apply_snapshot(
+    instance: &ComponentInstance,
+    snapshot: &UiStateSnapshot,
+) -> Result<(), UiError> {
     set_prop(
         instance,
         "users",
-        Value::Model(build_users_model(&initial.users)),
+        Value::Model(build_users_model(&snapshot.users)),
     )?;
     set_prop(
         instance,
         "sessions",
-        Value::Model(build_sessions_model(&initial.sessions)),
+        Value::Model(build_sessions_model(&snapshot.sessions)),
     )?;
     set_prop(
         instance,
         "selected_user_index",
-        Value::Number(f64::from(initial.selected_user_index)),
+        Value::Number(f64::from(snapshot.selected_user_index)),
     )?;
     set_prop(
         instance,
         "selected_session_index",
-        Value::Number(f64::from(initial.selected_session_index)),
+        Value::Number(f64::from(snapshot.selected_session_index)),
     )?;
     set_prop(
         instance,
         "allow_manual_user",
-        Value::Bool(initial.allow_manual_user),
+        Value::Bool(snapshot.allow_manual_user),
     )?;
     set_prop(
         instance,
         "time_text",
-        Value::String(SharedString::from(initial.time_text.as_str())),
+        Value::String(SharedString::from(snapshot.time_text.as_str())),
     )?;
     set_prop(
         instance,
         "date_text",
-        Value::String(SharedString::from(initial.date_text.as_str())),
+        Value::String(SharedString::from(snapshot.date_text.as_str())),
     )?;
     set_prop(
         instance,
         "hostname",
-        Value::String(SharedString::from(initial.hostname.as_str())),
+        Value::String(SharedString::from(snapshot.hostname.as_str())),
     )?;
-    set_prop(instance, "caps_lock", Value::Bool(false))?;
+    set_prop(instance, "caps_lock", Value::Bool(snapshot.caps_lock))?;
     set_prop(
         instance,
         "auth_state",
-        Value::String(SharedString::from("idle")),
+        Value::String(SharedString::from(snapshot.auth_state.as_str())),
     )?;
     set_prop(
         instance,
         "prompt_mode",
-        Value::String(SharedString::from("none")),
+        Value::String(SharedString::from(snapshot.prompt_mode.as_str())),
     )?;
     set_prop(
         instance,
         "prompt_label",
-        Value::String(SharedString::from("Password")),
+        Value::String(SharedString::from(snapshot.prompt_label.as_str())),
     )?;
     set_prop(
         instance,
         "status_message",
-        Value::String(SharedString::new()),
+        Value::String(SharedString::from(snapshot.status_message.as_str())),
     )?;
-    set_prop(instance, "is_error", Value::Bool(false))?;
-    set_prop(instance, "is_authenticating", Value::Bool(false))?;
-    set_prop(instance, "can_shutdown", Value::Bool(false))?;
-    set_prop(instance, "can_reboot", Value::Bool(false))?;
-    set_prop(instance, "can_suspend", Value::Bool(false))?;
-    set_prop(instance, "can_hibernate", Value::Bool(false))?;
+    set_prop(instance, "is_error", Value::Bool(snapshot.is_error))?;
+    set_prop(
+        instance,
+        "is_authenticating",
+        Value::Bool(snapshot.is_authenticating),
+    )?;
+    set_prop(instance, "can_shutdown", Value::Bool(snapshot.can_shutdown))?;
+    set_prop(instance, "can_reboot", Value::Bool(snapshot.can_reboot))?;
+    set_prop(instance, "can_suspend", Value::Bool(snapshot.can_suspend))?;
+    set_prop(
+        instance,
+        "can_hibernate",
+        Value::Bool(snapshot.can_hibernate),
+    )?;
     set_prop(
         instance,
         "fallback_notice",
-        Value::String(SharedString::from(
-            initial.fallback_notice.as_deref().unwrap_or(""),
-        )),
+        Value::String(SharedString::from(snapshot.fallback_notice.as_str())),
     )?;
     set_prop(instance, "input_value", Value::String(SharedString::new()))?;
 
@@ -191,20 +376,50 @@ pub fn apply_initial_state(
 }
 
 /// Registers all Contract v1 callbacks on `instance`, forwarding commands over `tx`.
-///
-/// Every closure captures only a [`Weak<ComponentInstance>`] (`as_weak()`) to avoid
-/// reference cycles with the Slint runtime.
 pub fn bind_callbacks(
     instance: &ComponentInstance,
     tx: UnboundedSender<UiCommand>,
 ) -> Result<(), UiError> {
+    let dummy_initial = InitialUiState {
+        users: Vec::new(),
+        sessions: Vec::new(),
+        selected_user_index: -1,
+        selected_session_index: -1,
+        allow_manual_user: true,
+        time_text: String::new(),
+        date_text: String::new(),
+        hostname: String::new(),
+        fallback_notice: None,
+    };
+    let handle = UiHandle::new(instance, &dummy_initial);
+    bind_callbacks_with_handle(instance, tx, handle)
+}
+
+/// Registers all Contract v1 callbacks on `instance`, keeping `handle`'s snapshot synchronized.
+///
+/// Every closure captures only a [`Weak<ComponentInstance>`] (`as_weak()`) to avoid
+/// reference cycles with the Slint runtime.
+pub fn bind_callbacks_with_handle(
+    instance: &ComponentInstance,
+    tx: UnboundedSender<UiCommand>,
+    handle: UiHandle,
+) -> Result<(), UiError> {
     {
         let weak = instance.as_weak();
         let tx = tx.clone();
+        let handle = handle.clone();
         set_cb(instance, "submit_login", move |args| {
             let username = extract_string(args.first());
             let initial_secret = Zeroizing::new(extract_string(args.get(1)));
             let session_index = extract_i32(args.get(2));
+
+            handle.mutate_snapshot(|snap| {
+                snap.selected_session_index = session_index;
+                snap.is_error = false;
+                snap.is_authenticating = true;
+                snap.auth_state = "authenticating".to_string();
+                snap.status_message.clear();
+            });
 
             if let Some(inst) = weak.upgrade() {
                 // Immediately clear UI input buffer and show authenticating indicator.
@@ -230,8 +445,16 @@ pub fn bind_callbacks(
     {
         let weak = instance.as_weak();
         let tx = tx.clone();
+        let handle = handle.clone();
         set_cb(instance, "submit_auth_response", move |args| {
             let response = Zeroizing::new(extract_string(args.first()));
+
+            handle.mutate_snapshot(|snap| {
+                snap.is_error = false;
+                snap.is_authenticating = true;
+                snap.auth_state = "authenticating".to_string();
+                snap.status_message.clear();
+            });
 
             if let Some(inst) = weak.upgrade() {
                 let _ = inst.set_property("input_value", Value::String(SharedString::new()));
@@ -252,7 +475,17 @@ pub fn bind_callbacks(
     {
         let weak = instance.as_weak();
         let tx = tx.clone();
+        let handle = handle.clone();
         set_cb(instance, "cancel_login", move |_args| {
+            handle.mutate_snapshot(|snap| {
+                snap.is_authenticating = false;
+                snap.is_error = false;
+                snap.auth_state = "idle".to_string();
+                snap.prompt_mode = "none".to_string();
+                snap.prompt_label = "Password".to_string();
+                snap.status_message.clear();
+            });
+
             if let Some(inst) = weak.upgrade() {
                 let _ = inst.set_property("input_value", Value::String(SharedString::new()));
                 let _ = inst.set_property("is_authenticating", Value::Bool(false));
@@ -274,8 +507,14 @@ pub fn bind_callbacks(
     {
         let weak = instance.as_weak();
         let tx = tx.clone();
+        let handle = handle.clone();
         set_cb(instance, "select_user", move |args| {
             let index = extract_i32(args.first());
+            handle.mutate_snapshot(|snap| {
+                snap.selected_user_index = index;
+                snap.is_error = false;
+                snap.status_message.clear();
+            });
             if let Some(inst) = weak.upgrade() {
                 let _ = inst.set_property("selected_user_index", Value::Number(f64::from(index)));
                 let _ = inst.set_property("is_error", Value::Bool(false));
@@ -291,6 +530,9 @@ pub fn bind_callbacks(
         let tx = tx.clone();
         set_cb(instance, "select_session", move |args| {
             let index = extract_i32(args.first());
+            handle.mutate_snapshot(|snap| {
+                snap.selected_session_index = index;
+            });
             if let Some(inst) = weak.upgrade() {
                 let _ =
                     inst.set_property("selected_session_index", Value::Number(f64::from(index)));
@@ -312,10 +554,48 @@ pub fn bind_callbacks(
     Ok(())
 }
 
-/// Dispatches an [`AuthUpdate`] from the Tokio backend onto the main Slint UI thread.
-pub fn push_auth_update(weak: &Weak<ComponentInstance>, update: AuthUpdate) {
-    let weak = weak.clone();
+/// Dispatches an [`AuthUpdate`] from the Tokio backend onto the active Slint UI instance.
+pub fn push_auth_update(handle: &UiHandle, update: AuthUpdate) {
+    handle.mutate_snapshot(|snap| match &update {
+        AuthUpdate::Prompt { mode, label } => {
+            snap.is_authenticating = false;
+            snap.is_error = false;
+            snap.auth_state = "prompting".to_string();
+            snap.prompt_mode = mode.as_contract_str().to_string();
+            snap.prompt_label = label.clone();
+        }
+        AuthUpdate::Status { message, is_error } => {
+            snap.is_error = *is_error;
+            snap.prompt_mode = "info".to_string();
+            snap.status_message = message.clone();
+        }
+        AuthUpdate::Failed { message, .. } => {
+            snap.is_authenticating = false;
+            snap.is_error = true;
+            snap.auth_state = "error".to_string();
+            snap.prompt_mode = "none".to_string();
+            snap.prompt_label = "Password".to_string();
+            snap.status_message = message.clone();
+        }
+        AuthUpdate::Cancelled => {
+            snap.is_authenticating = false;
+            snap.is_error = false;
+            snap.auth_state = "idle".to_string();
+            snap.prompt_mode = "none".to_string();
+            snap.prompt_label = "Password".to_string();
+            snap.status_message.clear();
+        }
+        AuthUpdate::SessionStarted => {
+            snap.is_authenticating = false;
+            snap.is_error = false;
+            snap.auth_state = "success".to_string();
+            snap.status_message.clear();
+        }
+    });
+
+    let handle = handle.clone();
     let _ = slint::invoke_from_event_loop(move || {
+        let weak = handle.current_weak();
         let Some(inst) = weak.upgrade() else {
             return;
         };
@@ -381,10 +661,16 @@ pub fn push_auth_update(weak: &Weak<ComponentInstance>, update: AuthUpdate) {
     });
 }
 
-/// Schedules a clock property update on the main Slint UI thread.
-pub fn push_clock_texts(weak: &Weak<ComponentInstance>, time_text: String, date_text: String) {
-    let weak = weak.clone();
+/// Schedules a clock property update on the active Slint UI instance.
+pub fn push_clock_texts(handle: &UiHandle, time_text: String, date_text: String) {
+    handle.mutate_snapshot(|snap| {
+        snap.time_text = time_text.clone();
+        snap.date_text = date_text.clone();
+    });
+
+    let handle = handle.clone();
     let _ = slint::invoke_from_event_loop(move || {
+        let weak = handle.current_weak();
         let Some(inst) = weak.upgrade() else {
             return;
         };

@@ -8,6 +8,7 @@ use crate::config::ConfigError;
 
 pub mod bridge;
 pub mod fallback;
+pub mod hot_reload;
 pub mod loader;
 pub mod validator;
 
@@ -92,4 +93,8 @@ pub enum UiError {
     /// Slint event loop or window show failed.
     #[error("Slint event loop error: {0}")]
     EventLoop(String),
+
+    /// Filesystem watcher failed during `--hot-reload`.
+    #[error("hot-reload watcher error: {0}")]
+    Watcher(String),
 }

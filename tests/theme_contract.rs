@@ -1,43 +1,35 @@
 //! Contract v1 validation, fallback theme, bridge redaction, and clock formatting tests.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Locale, TimeZone};
-use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PlatformError, WindowAdapter};
-use slint_interpreter::{SharedString, Value};
+use slint_interpreter::{ComponentHandle, SharedString, Value};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
-struct HeadlessTestPlatform;
-
-impl Platform for HeadlessTestPlatform {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
-    }
-}
-
-fn ensure_headless_slint_platform() {
-    // Slint's context is thread-local, so each test thread registers its own headless platform.
-    let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
-}
-
 use ariel::config::BehaviorConfig;
+use ariel::greetd::state_machine::{AuthUpdate, PromptMode};
 use ariel::system::sessions::{SessionEntry, SessionType};
 use ariel::system::users::SystemUser;
 use ariel::ui::UiError;
 use ariel::ui::bridge::{
-    InitialUiState, UiCommand, apply_initial_state, bind_callbacks, format_clock_texts,
-    parse_chrono_locale,
+    InitialUiState, UiCommand, UiHandle, apply_initial_state, apply_snapshot, bind_callbacks,
+    bind_callbacks_with_handle, format_clock_texts, parse_chrono_locale,
 };
 use ariel::ui::fallback::{compile_embedded_default, embedded_main_source};
+use ariel::ui::hot_reload::is_relevant_theme_path;
 use ariel::ui::loader::load_greeter_ui;
 use ariel::ui::validator::{
-    validate_component_definition, validate_instance_structs, validate_source,
+    ensure_headless_platform, validate_component_definition, validate_instance_structs,
+    validate_source, validate_theme_dir,
 };
+
+fn ensure_headless_slint_platform() {
+    ensure_headless_platform();
+}
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -274,4 +266,265 @@ fn clock_formatter_supports_locales_and_falls_back_gracefully() {
     let (fallback_time, fallback_date) = format_clock_texts(dt, &bad_cfg);
     assert_eq!(fallback_time, "17:45");
     assert_eq!(fallback_date, "2026-11-28");
+}
+
+#[test]
+fn external_theme_supports_subcomponent_imports_and_nested_entry() {
+    ensure_headless_slint_platform();
+    let temp = TempDir::new("ariel-ext-imports");
+    let themes_root = temp.path.join("themes");
+    let custom_dir = themes_root.join("custom");
+    let components_dir = custom_dir.join("components");
+    let ui_dir = custom_dir.join("ui");
+    fs::create_dir_all(&components_dir).unwrap();
+    fs::create_dir_all(&ui_dir).unwrap();
+
+    fs::write(
+        custom_dir.join("theme.toml"),
+        "contract_version = 1\nname = \"Custom MultiFile\"\nversion = \"0.2.0\"\nentry = \"ui/greeter.slint\"\n",
+    )
+    .unwrap();
+    fs::write(
+        components_dir.join("badge.slint"),
+        "export component HeaderBadge inherits Rectangle {\n    in property <string> label;\n    Text { text: root.label; }\n}\n",
+    )
+    .unwrap();
+
+    // Import using root include path (`components/badge.slint`) inside nested `ui/greeter.slint`.
+    let custom_main = format!(
+        "import {{ HeaderBadge }} from \"components/badge.slint\";\n{}",
+        embedded_main_source().unwrap()
+    );
+    fs::write(ui_dir.join("greeter.slint"), custom_main).unwrap();
+
+    let loaded = load_greeter_ui("custom", &themes_root, false, false, false).unwrap();
+    assert!(!loaded.using_fallback);
+    assert_eq!(loaded.fallback_notice, None);
+
+    let manifest = validate_theme_dir(&custom_dir).unwrap();
+    assert_eq!(manifest.name, "Custom MultiFile");
+    assert_eq!(manifest.contract_version, 1);
+}
+
+#[test]
+fn fallback_handles_missing_manifest_missing_entry_symlink_escape_broken_import_and_bad_session_struct()
+ {
+    ensure_headless_slint_platform();
+    let temp = TempDir::new("ariel-fallback-matrix");
+    let themes_root = temp.path.join("themes");
+    let outside_dir = temp.path.join("outside");
+    fs::create_dir_all(&themes_root).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+
+    // 1. Missing theme.toml
+    let no_manifest = themes_root.join("no-manifest");
+    fs::create_dir_all(&no_manifest).unwrap();
+    let res = load_greeter_ui("no-manifest", &themes_root, false, false, true).unwrap();
+    assert!(res.using_fallback);
+    assert!(res.fallback_notice.is_some());
+
+    // 2. Missing entry file
+    let no_entry = themes_root.join("no-entry");
+    fs::create_dir_all(&no_entry).unwrap();
+    fs::write(
+        no_entry.join("theme.toml"),
+        "contract_version = 1\nname = \"NoEntry\"\nentry = \"missing.slint\"\n",
+    )
+    .unwrap();
+    let res = load_greeter_ui("no-entry", &themes_root, false, false, true).unwrap();
+    assert!(res.using_fallback);
+
+    // 3. Symlink entry escaping theme root
+    let escaped = themes_root.join("escaped");
+    fs::create_dir_all(&escaped).unwrap();
+    fs::write(
+        outside_dir.join("evil.slint"),
+        embedded_main_source().unwrap(),
+    )
+    .unwrap();
+    symlink(outside_dir.join("evil.slint"), escaped.join("main.slint")).unwrap();
+    fs::write(
+        escaped.join("theme.toml"),
+        "contract_version = 1\nname = \"Escaped\"\nentry = \"main.slint\"\n",
+    )
+    .unwrap();
+    let res = load_greeter_ui("escaped", &themes_root, false, false, true).unwrap();
+    assert!(res.using_fallback);
+
+    // 4. Broken syntax in imported subcomponent
+    let broken_import = themes_root.join("broken-import");
+    fs::create_dir_all(broken_import.join("components")).unwrap();
+    fs::write(
+        broken_import.join("theme.toml"),
+        "contract_version = 1\nname = \"BrokenImport\"\nentry = \"main.slint\"\n",
+    )
+    .unwrap();
+    fs::write(
+        broken_import.join("components/bad.slint"),
+        "export component Bad {{{{",
+    )
+    .unwrap();
+    fs::write(
+        broken_import.join("main.slint"),
+        format!(
+            "import {{ Bad }} from \"components/bad.slint\";\n{}",
+            embedded_main_source().unwrap()
+        ),
+    )
+    .unwrap();
+    let res = load_greeter_ui("broken-import", &themes_root, false, false, true).unwrap();
+    assert!(res.using_fallback);
+
+    // 5. Broken SessionInfo struct
+    let bad_session = themes_root.join("bad-session");
+    fs::create_dir_all(&bad_session).unwrap();
+    fs::write(
+        bad_session.join("theme.toml"),
+        "contract_version = 1\nname = \"BadSession\"\nentry = \"main.slint\"\n",
+    )
+    .unwrap();
+    let bad_session_src = embedded_main_source()
+        .unwrap()
+        .replace("session_type: string,", "")
+        .replace(
+            "root.sessions[root.selected_session_index].session_type",
+            "\"wayland\"",
+        );
+    fs::write(bad_session.join("main.slint"), bad_session_src).unwrap();
+    let res = load_greeter_ui("bad-session", &themes_root, false, false, true).unwrap();
+    assert!(res.using_fallback);
+    assert!(validate_theme_dir(&bad_session).is_err());
+
+    // 6. Non-existent theme name
+    let res = load_greeter_ui("does-not-exist", &themes_root, false, false, true).unwrap();
+    assert!(res.using_fallback);
+}
+
+#[test]
+fn validate_theme_dir_accepts_repo_default_theme() {
+    let default_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("themes/default");
+    let manifest = validate_theme_dir(&default_dir).unwrap();
+    assert_eq!(manifest.name, "Ariel Default");
+    assert_eq!(manifest.contract_version, 1);
+}
+
+#[test]
+fn ui_handle_preserves_non_secret_state_across_instance_swaps() {
+    ensure_headless_slint_platform();
+    let def1 = compile_embedded_default().unwrap();
+    let inst1 = def1.create().unwrap();
+
+    let initial = InitialUiState {
+        users: vec![
+            SystemUser {
+                username: "alice".to_string(),
+                display_name: "Alice".to_string(),
+                avatar_path: None,
+            },
+            SystemUser {
+                username: "bob".to_string(),
+                display_name: "Bob".to_string(),
+                avatar_path: None,
+            },
+        ],
+        sessions: vec![SessionEntry {
+            id: "hyprland".to_string(),
+            name: "Hyprland".to_string(),
+            session_type: SessionType::Wayland,
+            argv: vec!["/usr/bin/start-hyprland".to_string()],
+            desktop_names: vec!["Hyprland".to_string()],
+        }],
+        selected_user_index: 1,
+        selected_session_index: 0,
+        allow_manual_user: true,
+        time_text: "18:20".to_string(),
+        date_text: "Saturday, November 28".to_string(),
+        hostname: "cachy".to_string(),
+        fallback_notice: Some("Temporary warning".to_string()),
+    };
+
+    apply_initial_state(&inst1, &initial).unwrap();
+    let handle = UiHandle::new(&inst1, &initial);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    bind_callbacks_with_handle(&inst1, tx.clone(), handle.clone()).unwrap();
+
+    // Simulate user entering password and switching to 2FA prompt
+    inst1
+        .set_property(
+            "input_value",
+            Value::String(SharedString::from("secret-not-copied")),
+        )
+        .unwrap();
+    let update = AuthUpdate::Prompt {
+        mode: PromptMode::Secret,
+        label: "Verification code:".to_string(),
+    };
+    let mut snap = handle.snapshot();
+    snap.auth_state = "prompting".to_string();
+    snap.prompt_mode = update.clone_mode();
+    snap.prompt_label = "Verification code:".to_string();
+    snap.fallback_notice.clear();
+
+    let def2 = compile_embedded_default().unwrap();
+    let inst2 = def2.create().unwrap();
+    apply_snapshot(&inst2, &snap).unwrap();
+    bind_callbacks_with_handle(&inst2, tx, handle.clone()).unwrap();
+    handle.swap_instance(inst2.as_weak(), String::new());
+
+    assert_eq!(
+        inst2.get_property("selected_user_index").unwrap(),
+        Value::Number(1.0)
+    );
+    assert_eq!(
+        inst2.get_property("auth_state").unwrap(),
+        Value::String(SharedString::from("prompting"))
+    );
+    assert_eq!(
+        inst2.get_property("prompt_label").unwrap(),
+        Value::String(SharedString::from("Verification code:"))
+    );
+    assert_eq!(
+        inst2.get_property("input_value").unwrap(),
+        Value::String(SharedString::new())
+    );
+    assert_eq!(
+        inst2.get_property("fallback_notice").unwrap(),
+        Value::String(SharedString::new())
+    );
+}
+
+trait AuthUpdateExt {
+    fn clone_mode(&self) -> String;
+}
+
+impl AuthUpdateExt for AuthUpdate {
+    fn clone_mode(&self) -> String {
+        match self {
+            Self::Prompt { mode, .. } => mode.as_contract_str().to_string(),
+            _ => "none".to_string(),
+        }
+    }
+}
+
+#[test]
+fn hot_reload_path_filter_ignores_editor_swap_files_and_accepts_theme_assets() {
+    assert!(is_relevant_theme_path(Path::new("/tmp/theme/main.slint")));
+    assert!(is_relevant_theme_path(Path::new(
+        "/tmp/theme/components/Card.SLINT"
+    )));
+    assert!(is_relevant_theme_path(Path::new("/tmp/theme/theme.toml")));
+    assert!(is_relevant_theme_path(Path::new(
+        "/tmp/theme/assets/bg.png"
+    )));
+    assert!(is_relevant_theme_path(Path::new("/tmp/theme/fonts/ui.ttf")));
+
+    assert!(!is_relevant_theme_path(Path::new(
+        "/tmp/theme/.main.slint.swp"
+    )));
+    assert!(!is_relevant_theme_path(Path::new("/tmp/theme/main.slint~")));
+    assert!(!is_relevant_theme_path(Path::new(
+        "/tmp/theme/.#main.slint"
+    )));
+    assert!(!is_relevant_theme_path(Path::new("/tmp/theme/.git/index")));
+    assert!(!is_relevant_theme_path(Path::new("/tmp/theme/README.md")));
 }

@@ -19,13 +19,14 @@ use std::time::Duration;
 
 use chrono::Local;
 use clap::Parser;
-use slint::Weak;
-use slint_interpreter::{ComponentHandle, ComponentInstance};
+use slint_interpreter::ComponentHandle;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use ariel::config::{Config, DEFAULT_STATE_PATH, DEFAULT_THEMES_DIR, GreeterState};
+use ariel::config::{
+    Config, DEFAULT_STATE_PATH, DEFAULT_THEMES_DIR, GreeterState, resolve_theme_dir,
+};
 use ariel::greetd::protocol::{GreetdTransport, MockGreetdTransport, UnixGreetdTransport};
 use ariel::greetd::state_machine::{
     AuthSubmission, AuthUpdate, GreetdStateMachine, PamResponseInput,
@@ -33,10 +34,12 @@ use ariel::greetd::state_machine::{
 use ariel::system::sessions::{SessionEntry, build_launch_command, discover_sessions};
 use ariel::system::users::{SystemUser, discover_users};
 use ariel::ui::bridge::{
-    InitialUiState, UiCommand, apply_initial_state, bind_callbacks, format_clock_texts,
-    push_auth_update, push_clock_texts,
+    InitialUiState, UiCommand, UiHandle, apply_initial_state, bind_callbacks_with_handle,
+    format_clock_texts, push_auth_update, push_clock_texts,
 };
-use ariel::ui::loader::load_greeter_ui;
+use ariel::ui::hot_reload::{run_hot_reload_loop, set_active_ui_instance, start_theme_watcher};
+use ariel::ui::loader::{load_greeter_ui, resolve_watch_dir};
+use ariel::ui::validator::validate_theme_dir;
 
 /// Ariel — Modular, secure, and lightweight Wayland login greeter for `greetd`.
 #[derive(Debug, Parser)]
@@ -67,12 +70,8 @@ fn main() -> ExitCode {
     init_tracing();
     let cli = Cli::parse();
 
-    if cli.validate_theme.is_some() || cli.hot_reload {
-        warn!(
-            validate_theme = ?cli.validate_theme,
-            hot_reload = cli.hot_reload,
-            "Phase 3 author tooling flags (--validate-theme / --hot-reload) are scheduled for Phase 3"
-        );
+    if let Some(theme_path) = cli.validate_theme.as_deref() {
+        return run_validate_theme(theme_path);
     }
 
     let config = match Config::load(cli.config.as_deref()) {
@@ -89,6 +88,28 @@ fn main() -> ExitCode {
             warn!(error = %err, "failed to load persisted greeter state; using defaults");
             GreeterState::default()
         }
+    };
+
+    let (theme_spec, allow_explicit_rel) = match cli.theme.as_deref() {
+        Some(spec) => (spec, true),
+        None => (config.theme.name.as_str(), false),
+    };
+
+    let watch_dir = if cli.hot_reload {
+        match resolve_watch_dir(
+            theme_spec,
+            Path::new(DEFAULT_THEMES_DIR),
+            true,
+            allow_explicit_rel,
+        ) {
+            Ok(dir) => Some(dir),
+            Err(err) => {
+                error!(error = %err, "cannot start --hot-reload");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
     };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -108,11 +129,6 @@ fn main() -> ExitCode {
 
     let selected_user_index = resolve_initial_user_index(&users, &state, &config);
     let selected_session_index = resolve_initial_session_index(&sessions, &state, &config);
-
-    let (theme_spec, allow_explicit_rel) = match cli.theme.as_deref() {
-        Some(spec) => (spec, true),
-        None => (config.theme.name.as_str(), false),
-    };
 
     let loaded_ui = match load_greeter_ui(
         theme_spec,
@@ -148,30 +164,31 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let ui_handle = UiHandle::new(&loaded_ui.instance, &initial_state);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<UiCommand>();
-    if let Err(err) = bind_callbacks(&loaded_ui.instance, cmd_tx) {
+    if let Err(err) =
+        bind_callbacks_with_handle(&loaded_ui.instance, cmd_tx.clone(), ui_handle.clone())
+    {
         error!(error = %err, "failed to bind UI callbacks");
         return ExitCode::FAILURE;
     }
 
-    let ui_weak = loaded_ui.instance.as_weak();
-
     // Dedicated clock ticker running off the main UI thread.
-    let clock_weak = ui_weak.clone();
+    let clock_handle = ui_handle.clone();
     let behavior_cfg = config.behavior.clone();
     runtime.spawn(async move {
-        run_clock_loop(clock_weak, behavior_cfg, time_text, date_text).await;
+        run_clock_loop(clock_handle, behavior_cfg, time_text, date_text).await;
     });
 
     // Dedicated authentication and session orchestration task.
-    let auth_weak = ui_weak;
+    let auth_handle = ui_handle.clone();
     let mock_mode = cli.mock;
     let backend_config = config.clone();
     runtime.spawn(async move {
         if mock_mode {
             let transport = MockGreetdTransport::default();
             run_backend_loop(
-                auth_weak,
+                auth_handle,
                 cmd_rx,
                 transport,
                 sessions,
@@ -184,7 +201,7 @@ fn main() -> ExitCode {
             match UnixGreetdTransport::from_env() {
                 Ok(transport) => {
                     run_backend_loop(
-                        auth_weak,
+                        auth_handle,
                         cmd_rx,
                         transport,
                         sessions,
@@ -197,7 +214,7 @@ fn main() -> ExitCode {
                 Err(err) => {
                     error!(error = %err, "GREETD_SOCK unavailable");
                     push_auth_update(
-                        &auth_weak,
+                        &auth_handle,
                         AuthUpdate::Failed {
                             message: "GREETD_SOCK is not set (use --mock for local preview)"
                                 .to_string(),
@@ -209,8 +226,29 @@ fn main() -> ExitCode {
         }
     });
 
+    // Keep watcher alive for the duration of the event loop when `--hot-reload` is enabled.
+    let _watcher = if let Some(dir) = watch_dir {
+        let (reload_tx, reload_rx) = mpsc::unbounded_channel();
+        match start_theme_watcher(dir.clone(), reload_tx) {
+            Ok(watcher) => {
+                runtime.spawn(async move {
+                    run_hot_reload_loop(reload_rx, dir, cmd_tx, ui_handle).await;
+                });
+                Some(watcher)
+            }
+            Err(err) => {
+                error!(error = %err, "failed to start theme hot-reload watcher");
+                runtime.shutdown_timeout(Duration::from_millis(250));
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     info!(
         mock = cli.mock,
+        hot_reload = cli.hot_reload,
         using_fallback = loaded_ui.using_fallback,
         "starting Ariel Slint event loop on main thread"
     );
@@ -221,7 +259,12 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(err) = slint::run_event_loop() {
+    set_active_ui_instance(Some(loaded_ui.instance));
+
+    let event_loop_result = slint::run_event_loop();
+    set_active_ui_instance(None);
+
+    if let Err(err) = event_loop_result {
         error!(error = %err, "Slint event loop exited with error");
         runtime.shutdown_timeout(Duration::from_millis(250));
         return ExitCode::FAILURE;
@@ -231,8 +274,40 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_validate_theme(path: &Path) -> ExitCode {
+    let spec = path.to_string_lossy();
+    let theme_dir = match resolve_theme_dir(&spec, Path::new(DEFAULT_THEMES_DIR), true, true) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("Theme validation failed for '{}': {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match validate_theme_dir(&theme_dir) {
+        Ok(manifest) => {
+            let version = if manifest.version.is_empty() {
+                "unversioned".to_string()
+            } else {
+                format!("v{}", manifest.version)
+            };
+            println!(
+                "Theme '{}' ({version}, Contract v{}) at '{}' is valid.",
+                manifest.name,
+                manifest.contract_version,
+                theme_dir.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Theme validation failed for '{}': {err}", path.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 async fn run_clock_loop(
-    weak: Weak<ComponentInstance>,
+    handle: UiHandle,
     behavior: ariel::config::BehaviorConfig,
     mut last_time: String,
     mut last_date: String,
@@ -246,13 +321,13 @@ async fn run_clock_loop(
         if next_time != last_time || next_date != last_date {
             last_time = next_time.clone();
             last_date = next_date.clone();
-            push_clock_texts(&weak, next_time, next_date);
+            push_clock_texts(&handle, next_time, next_date);
         }
     }
 }
 
 async fn run_backend_loop<T: GreetdTransport>(
-    weak: Weak<ComponentInstance>,
+    handle: UiHandle,
     mut cmd_rx: UnboundedReceiver<UiCommand>,
     transport: T,
     sessions: Vec<SessionEntry>,
@@ -276,7 +351,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                     .and_then(|idx| sessions.get(idx))
                 else {
                     push_auth_update(
-                        &weak,
+                        &handle,
                         AuthUpdate::Failed {
                             message: "No desktop session selected".to_string(),
                             clear_input: true,
@@ -289,7 +364,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                     Ok(spec) => spec,
                     Err(err) => {
                         push_auth_update(
-                            &weak,
+                            &handle,
                             AuthUpdate::Failed {
                                 message: err.to_string(),
                                 clear_input: true,
@@ -314,7 +389,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                         if matches!(update, AuthUpdate::SessionStarted) {
                             started = true;
                         }
-                        push_auth_update(&weak, update);
+                        push_auth_update(&handle, update);
                     })
                     .await;
 
@@ -340,7 +415,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                         if matches!(update, AuthUpdate::SessionStarted) {
                             started = true;
                         }
-                        push_auth_update(&weak, update);
+                        push_auth_update(&handle, update);
                     })
                     .await;
 
@@ -362,7 +437,7 @@ async fn run_backend_loop<T: GreetdTransport>(
             UiCommand::CancelLogin => {
                 machine
                     .cancel_login(|update| {
-                        push_auth_update(&weak, update);
+                        push_auth_update(&handle, update);
                     })
                     .await;
             }
@@ -370,7 +445,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                 if machine.is_awaiting_prompt() {
                     machine
                         .cancel_login(|update| {
-                            push_auth_update(&weak, update);
+                            push_auth_update(&handle, update);
                         })
                         .await;
                 }

@@ -3,8 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Deserialize;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, PlatformError, WindowAdapter};
 use slint::{ModelRc, VecModel};
 use slint_interpreter::{
     CompilationResult, Compiler, ComponentDefinition, ComponentInstance, DiagnosticLevel, Image,
@@ -214,4 +217,36 @@ pub fn validate_instance_structs(instance: &ComponentInstance) -> Result<(), UiE
     let _ = instance.set_property("sessions", Value::Model(ModelRc::default()));
 
     Ok(())
+}
+
+struct HeadlessSoftwarePlatform;
+
+impl Platform for HeadlessSoftwarePlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+    }
+}
+
+/// Ensures a headless software-rendered Slint platform is registered on the current thread.
+pub fn ensure_headless_platform() {
+    let _ = slint::platform::set_platform(Box::new(HeadlessSoftwarePlatform));
+}
+
+/// Compiles and validates a theme directory against Contract v1 without needing a display server.
+pub fn validate_theme_dir(theme_dir: &Path) -> Result<ThemeManifest, UiError> {
+    let (manifest, entry_path) = parse_and_validate_manifest(theme_dir)?;
+
+    let mut compiler = Compiler::default();
+    compiler.set_include_paths(vec![theme_dir.to_path_buf()]);
+
+    let result = spin_on::spin_on(compiler.build_from_path(&entry_path));
+    let definition = validate_compilation_result(&result)?;
+
+    ensure_headless_platform();
+    let instance = definition
+        .create()
+        .map_err(|err| UiError::Instantiate(err.to_string()))?;
+    validate_instance_structs(&instance)?;
+
+    Ok(manifest)
 }

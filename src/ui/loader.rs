@@ -1,6 +1,6 @@
 //! Dynamic `.slint` theme loader with automatic fallback to the embedded default theme.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use slint_interpreter::{Compiler, ComponentInstance};
 use tracing::{info, warn};
@@ -18,6 +18,27 @@ pub struct LoadedUi {
     pub using_fallback: bool,
     /// Optional non-empty banner message describing why fallback occurred.
     pub fallback_notice: Option<String>,
+}
+
+/// Resolves the on-disk directory to watch during `--hot-reload`.
+pub fn resolve_watch_dir(
+    theme_spec: &str,
+    themes_root: &Path,
+    allow_explicit_absolute: bool,
+    allow_explicit_relative: bool,
+) -> Result<PathBuf, UiError> {
+    if theme_spec == "default" && !themes_root.join("default").exists() {
+        return Err(UiError::InvalidManifest(
+            "--hot-reload requires an external on-disk theme directory (e.g., --theme ./themes/default)",
+        ));
+    }
+
+    Ok(resolve_theme_dir(
+        theme_spec,
+        themes_root,
+        allow_explicit_absolute,
+        allow_explicit_relative,
+    )?)
 }
 
 /// Loads, validates, and instantiates the configured theme, falling back safely if enabled.
@@ -61,7 +82,8 @@ pub fn load_greeter_ui(
     }
 }
 
-fn try_load_external_theme(
+/// Resolves, compiles, validates, and instantiates an external theme directory.
+pub fn try_load_external_theme(
     theme_spec: &str,
     themes_root: &Path,
     allow_explicit_absolute: bool,
@@ -73,10 +95,15 @@ fn try_load_external_theme(
         allow_explicit_absolute,
         allow_explicit_relative,
     )?;
-    let (_manifest, entry_path) = validator::parse_and_validate_manifest(&theme_dir)?;
+    load_external_theme_dir(&theme_dir)
+}
+
+/// Compiles, validates, and instantiates an already-resolved theme directory.
+pub fn load_external_theme_dir(theme_dir: &Path) -> Result<ComponentInstance, UiError> {
+    let (_manifest, entry_path) = validator::parse_and_validate_manifest(theme_dir)?;
 
     let mut compiler = Compiler::default();
-    compiler.set_include_paths(vec![theme_dir]);
+    compiler.set_include_paths(vec![theme_dir.to_path_buf()]);
 
     let result = spin_on::spin_on(compiler.build_from_path(&entry_path));
     let definition = validator::validate_compilation_result(&result)?;
