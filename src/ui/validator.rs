@@ -17,44 +17,40 @@ use tracing::warn;
 
 use crate::config::resolve_theme_entry;
 use crate::ui::UiError;
-
-/// Frozen Theme Contract version enforced by Ariel v1.
-pub const CONTRACT_VERSION: u32 = 1;
-
-/// Required exported root component name in all Ariel themes.
-pub const ROOT_COMPONENT_NAME: &str = "GreeterWindow";
+pub use crate::ui::contract::{CONTRACT_VERSION, ROOT_COMPONENT_NAME};
+use crate::ui::contract::{callback, field, prop};
 
 const REQUIRED_PROPERTIES: &[(&str, ValueType)] = &[
-    ("users", ValueType::Model),
-    ("sessions", ValueType::Model),
-    ("selected_user_index", ValueType::Number),
-    ("selected_session_index", ValueType::Number),
-    ("allow_manual_user", ValueType::Bool),
-    ("time_text", ValueType::String),
-    ("date_text", ValueType::String),
-    ("hostname", ValueType::String),
-    ("caps_lock", ValueType::Bool),
-    ("auth_state", ValueType::String),
-    ("prompt_mode", ValueType::String),
-    ("prompt_label", ValueType::String),
-    ("status_message", ValueType::String),
-    ("is_error", ValueType::Bool),
-    ("is_authenticating", ValueType::Bool),
-    ("can_shutdown", ValueType::Bool),
-    ("can_reboot", ValueType::Bool),
-    ("can_suspend", ValueType::Bool),
-    ("can_hibernate", ValueType::Bool),
-    ("fallback_notice", ValueType::String),
-    ("input_value", ValueType::String),
+    (prop::USERS, ValueType::Model),
+    (prop::SESSIONS, ValueType::Model),
+    (prop::SELECTED_USER_INDEX, ValueType::Number),
+    (prop::SELECTED_SESSION_INDEX, ValueType::Number),
+    (prop::ALLOW_MANUAL_USER, ValueType::Bool),
+    (prop::TIME_TEXT, ValueType::String),
+    (prop::DATE_TEXT, ValueType::String),
+    (prop::HOSTNAME, ValueType::String),
+    (prop::CAPS_LOCK, ValueType::Bool),
+    (prop::AUTH_STATE, ValueType::String),
+    (prop::PROMPT_MODE, ValueType::String),
+    (prop::PROMPT_LABEL, ValueType::String),
+    (prop::STATUS_MESSAGE, ValueType::String),
+    (prop::IS_ERROR, ValueType::Bool),
+    (prop::IS_AUTHENTICATING, ValueType::Bool),
+    (prop::CAN_SHUTDOWN, ValueType::Bool),
+    (prop::CAN_REBOOT, ValueType::Bool),
+    (prop::CAN_SUSPEND, ValueType::Bool),
+    (prop::CAN_HIBERNATE, ValueType::Bool),
+    (prop::FALLBACK_NOTICE, ValueType::String),
+    (prop::INPUT_VALUE, ValueType::String),
 ];
 
 const REQUIRED_CALLBACKS: &[&str] = &[
-    "submit_login",
-    "submit_auth_response",
-    "cancel_login",
-    "select_user",
-    "select_session",
-    "power_action",
+    callback::SUBMIT_LOGIN,
+    callback::SUBMIT_AUTH_RESPONSE,
+    callback::CANCEL_LOGIN,
+    callback::SELECT_USER,
+    callback::SELECT_SESSION,
+    callback::POWER_ACTION,
 ];
 
 /// Parsed `theme.toml` metadata for an Ariel theme directory.
@@ -183,45 +179,57 @@ pub fn validate_component_definition(definition: &ComponentDefinition) -> Result
 /// Probing dummy rows and writing `input_value` catches mismatches before the window is shown.
 pub fn validate_instance_structs(instance: &ComponentInstance) -> Result<(), UiError> {
     let probe_user = Struct::from_iter([
-        ("username".to_string(), Value::String(SharedString::new())),
         (
-            "display_name".to_string(),
+            field::USER_USERNAME.to_string(),
             Value::String(SharedString::new()),
         ),
-        ("avatar".to_string(), Value::Image(Image::default())),
-        ("has_avatar".to_string(), Value::Bool(false)),
+        (
+            field::USER_DISPLAY_NAME.to_string(),
+            Value::String(SharedString::new()),
+        ),
+        (
+            field::USER_AVATAR.to_string(),
+            Value::Image(Image::default()),
+        ),
+        (field::USER_HAS_AVATAR.to_string(), Value::Bool(false)),
     ]);
     let users_probe = ModelRc::new(VecModel::from(vec![Value::Struct(probe_user)]));
-    if let Err(err) = instance.set_property("users", Value::Model(users_probe)) {
+    if let Err(err) = instance.set_property(prop::USERS, Value::Model(users_probe)) {
         return Err(UiError::ContractViolation(vec![format!(
             "UserInfo struct incompatible with Contract v1: {err}"
         )]));
     }
 
     let probe_session = Struct::from_iter([
-        ("id".to_string(), Value::String(SharedString::new())),
-        ("name".to_string(), Value::String(SharedString::new())),
         (
-            "session_type".to_string(),
+            field::SESSION_ID.to_string(),
+            Value::String(SharedString::new()),
+        ),
+        (
+            field::SESSION_NAME.to_string(),
+            Value::String(SharedString::new()),
+        ),
+        (
+            field::SESSION_TYPE.to_string(),
             Value::String(SharedString::new()),
         ),
     ]);
     let sessions_probe = ModelRc::new(VecModel::from(vec![Value::Struct(probe_session)]));
-    if let Err(err) = instance.set_property("sessions", Value::Model(sessions_probe)) {
+    if let Err(err) = instance.set_property(prop::SESSIONS, Value::Model(sessions_probe)) {
         return Err(UiError::ContractViolation(vec![format!(
             "SessionInfo struct incompatible with Contract v1: {err}"
         )]));
     }
 
-    if let Err(err) = instance.set_property("input_value", Value::String(SharedString::new())) {
+    if let Err(err) = instance.set_property(prop::INPUT_VALUE, Value::String(SharedString::new())) {
         return Err(UiError::ContractViolation(vec![format!(
             "input_value property must be writable (in-out): {err}"
         )]));
     }
 
     // Reset probed models back to empty before populating real state.
-    let _ = instance.set_property("users", Value::Model(ModelRc::default()));
-    let _ = instance.set_property("sessions", Value::Model(ModelRc::default()));
+    let _ = instance.set_property(prop::USERS, Value::Model(ModelRc::default()));
+    let _ = instance.set_property(prop::SESSIONS, Value::Model(ModelRc::default()));
 
     Ok(())
 }

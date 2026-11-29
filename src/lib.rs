@@ -14,5 +14,6 @@
 
 pub mod config;
 pub mod greetd;
+pub mod strings;
 pub mod system;
 pub mod ui;

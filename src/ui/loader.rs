@@ -6,6 +6,7 @@ use slint_interpreter::ComponentInstance;
 use tracing::{info, warn};
 
 use crate::config::resolve_theme_dir;
+use crate::strings;
 use crate::ui::UiError;
 use crate::ui::fallback;
 use crate::ui::validator;
@@ -73,9 +74,7 @@ pub fn load_greeter_ui(
                 error = %err,
                 "failed to load configured theme; falling back to embedded default theme"
             );
-            let notice = format!(
-                "Theme '{theme_spec}' failed to load ({err}); using built-in default theme."
-            );
+            let notice = strings::ui::format_fallback_notice(theme_spec, &err);
             instantiate_embedded_default(true, Some(notice))
         }
         Err(err) => Err(err),

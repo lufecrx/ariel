@@ -5,6 +5,16 @@
 
 ---
 
+## Philosophy and Project Proposal
+
+- **Lightweight & Native Early-Boot Greeter:** Deliver a fast, minimal, memory-safe Wayland login greeter for `greetd` in pure Rust + Slint (`slint-interpreter`), without browser runtimes, heavy UI/i18n frameworks, or unnecessary dependencies.
+- **Dynamic Theming via Single Execution Path:** Run `themes/default/` and external themes through the exact same runtime `ComponentInstance` pipeline and frozen **Theme Contract v1**, guaranteeing seamless fallback to the embedded default theme on errors.
+- **Clear Engine vs. Presentation Separation:** Keep authentication, `greetd` IPC, PAM state, system discovery, and protocol-to-UI normalization in Rust, while leaving visual layout and theme copy inside replaceable `.slint` themes.
+- **Full PAM & Keyboard-First Ergonomics:** Handle 1-step passwords, passwordless/biometric (`fprintd`), and multi-step 2FA/OTP conversations uniformly inside a single keyboard-first interface (`forward-focus`, `Enter`, `Esc`, `Tab`).
+- **Predictable, Hardened Execution:** Enforce `#![forbid(unsafe_code)]`, zero production panics, secret zeroization, least-privilege system lookups, and graceful degradation (software rendering, `/etc/passwd` fallback, `POSIX` locale fallback).
+
+---
+
 ## 1. Architecture and Project Context
 
 | Path | Responsibility |

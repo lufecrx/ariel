@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::config::ConfigError;
 
 pub mod bridge;
+pub mod contract;
 pub mod fallback;
 pub mod hot_reload;
 pub mod loader;

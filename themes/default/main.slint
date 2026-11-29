@@ -11,6 +11,40 @@ export struct SessionInfo {
     session_type: string,
 }
 
+global ThemeStrings {
+    out property <string> auth_state_idle: "idle";
+    out property <string> auth_state_prompting: "prompting";
+    out property <string> prompt_mode_none: "none";
+    out property <string> prompt_mode_visible: "visible";
+    out property <string> prompt_mode_info: "info";
+
+    out property <string> window_title: "Ariel Greeter";
+    out property <string> default_prompt_label: "Password";
+    out property <string> manual_login_title: "Manual Login";
+    out property <string> user_fallback_title: "User";
+    out property <string> no_sessions_found: "No sessions found";
+    out property <string> manual_user_hint: "Enter account username";
+    out property <string> other_user: "Other";
+    out property <string> username_label: "Username";
+    out property <string> caps_lock_badge: "CAPS LOCK";
+    out property <string> session_prefix: "Session: ";
+    out property <string> session_switch: "Switch";
+    out property <string> cancel: "Cancel";
+    out property <string> signing_in: "Signing in...";
+    out property <string> continue_action: "Continue";
+    out property <string> sign_in: "Sign In";
+    out property <string> keyboard_hint: "Enter: Sign in  •  Esc: Cancel  •  Tab: Navigate";
+    out property <string> suspend: "Suspend";
+    out property <string> hibernate: "Hibernate";
+    out property <string> reboot: "Reboot";
+    out property <string> shut_down: "Shut Down";
+
+    out property <string> power_suspend: "suspend";
+    out property <string> power_hibernate: "hibernate";
+    out property <string> power_reboot: "reboot";
+    out property <string> power_shutdown: "shutdown";
+}
+
 component ActionButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -138,9 +172,9 @@ export component GreeterWindow inherits Window {
     in property <string> hostname: "localhost";
     in property <bool> caps_lock: false;
 
-    in property <string> auth_state: "idle";
-    in property <string> prompt_mode: "none";
-    in property <string> prompt_label: "Password";
+    in property <string> auth_state: ThemeStrings.auth_state_idle;
+    in property <string> prompt_mode: ThemeStrings.prompt_mode_none;
+    in property <string> prompt_label: ThemeStrings.default_prompt_label;
     in property <string> status_message: "";
     in property <bool> is_error: false;
     in property <bool> is_authenticating: false;
@@ -178,20 +212,20 @@ export component GreeterWindow inherits Window {
             : (root.has_selected_user ? root.users[root.selected_user_index].username : "");
     private property <string> active_display_name:
         root.using_manual_user
-            ? (root.manual_username == "" ? "Manual Login" : root.manual_username)
-            : (root.has_selected_user ? root.users[root.selected_user_index].display_name : "User");
+            ? (root.manual_username == "" ? ThemeStrings.manual_login_title : root.manual_username)
+            : (root.has_selected_user ? root.users[root.selected_user_index].display_name : ThemeStrings.user_fallback_title);
     private property <bool> has_selected_session:
         root.selected_session_index >= 0 && root.selected_session_index < root.sessions.length;
     private property <string> active_session_label:
         root.has_selected_session
             ? (root.sessions[root.selected_session_index].name + " (" + root.sessions[root.selected_session_index].session_type + ")")
-            : "No sessions found";
+            : ThemeStrings.no_sessions_found;
 
     function submit-current() {
-        if (root.is_authenticating || root.prompt_mode == "info") {
+        if (root.is_authenticating || root.prompt_mode == ThemeStrings.prompt_mode_info) {
             return;
         }
-        if (root.auth_state == "prompting") {
+        if (root.auth_state == ThemeStrings.auth_state_prompting) {
             root.submit_auth_response(root.input_value);
         } else {
             if (root.active_username == "") {
@@ -202,7 +236,7 @@ export component GreeterWindow inherits Window {
         }
     }
 
-    title: "Ariel Greeter";
+    title: ThemeStrings.window_title;
     no-frame: true;
     min-width: 640px;
     min-height: 480px;
@@ -444,7 +478,7 @@ export component GreeterWindow inherits Window {
 
                                     Text {
                                         text: root.using_manual_user
-                                            ? "Enter account username"
+                                            ? ThemeStrings.manual_user_hint
                                             : ("@" + root.active_username);
                                         color: #9aa5b8;
                                         font-size: 13px;
@@ -499,7 +533,7 @@ export component GreeterWindow inherits Window {
                                         : ((other-touch.enabled && other-touch.has-hover) ? #ffffff16 : #ffffff0a);
 
                                     other-touch := TouchArea {
-                                        enabled: !root.is_authenticating && root.auth_state != "prompting";
+                                        enabled: !root.is_authenticating && root.auth_state != ThemeStrings.auth_state_prompting;
                                         mouse-cursor: self.enabled ? pointer : default;
                                         clicked => {
                                             root.manual_user_mode = !root.manual_user_mode;
@@ -512,7 +546,7 @@ export component GreeterWindow inherits Window {
                                     }
 
                                     Text {
-                                        text: "Other";
+                                        text: ThemeStrings.other_user;
                                         color: other-touch.enabled ? #d8dee9 : #98a2b3;
                                         font-size: 12px;
                                         horizontal-alignment: center;
@@ -535,7 +569,7 @@ export component GreeterWindow inherits Window {
                                         spacing: 6px;
 
                                         Text {
-                                            text: "Username";
+                                            text: ThemeStrings.username_label;
                                             color: #a5b0c4;
                                             font-size: 12px;
                                             font-weight: 500;
@@ -554,7 +588,7 @@ export component GreeterWindow inherits Window {
 
                                                 username-input := TextInput {
                                                     text <=> root.manual_username;
-                                                    enabled: root.using_manual_user && !root.is_authenticating && root.auth_state != "prompting";
+                                                    enabled: root.using_manual_user && !root.is_authenticating && root.auth_state != ThemeStrings.auth_state_prompting;
                                                     single-line: true;
                                                     color: #eceff4;
                                                     font-size: 14px;
@@ -579,14 +613,14 @@ export component GreeterWindow inherits Window {
                                         alignment: space-between;
 
                                         Text {
-                                            text: root.prompt_label == "" ? "Password" : root.prompt_label;
+                                            text: root.prompt_label == "" ? ThemeStrings.default_prompt_label : root.prompt_label;
                                             color: #a5b0c4;
                                             font-size: 12px;
                                             font-weight: 500;
                                         }
 
                                         if (root.caps_lock): Text {
-                                            text: "CAPS LOCK";
+                                            text: ThemeStrings.caps_lock_badge;
                                             color: #ebcb8b;
                                             font-size: 11px;
                                             font-weight: 700;
@@ -627,9 +661,9 @@ export component GreeterWindow inherits Window {
                                             primary-input := TextInput {
                                                 horizontal-stretch: 1;
                                                 text <=> root.input_value;
-                                                enabled: !root.is_authenticating && root.prompt_mode != "info";
+                                                enabled: !root.is_authenticating && root.prompt_mode != ThemeStrings.prompt_mode_info;
                                                 single-line: true;
-                                                input-type: (root.reveal_secret || (root.auth_state == "prompting" && root.prompt_mode == "visible"))
+                                                input-type: (root.reveal_secret || (root.auth_state == ThemeStrings.auth_state_prompting && root.prompt_mode == ThemeStrings.prompt_mode_visible))
                                                     ? InputType.text
                                                     : InputType.password;
                                                 color: #eceff4;
@@ -739,7 +773,7 @@ export component GreeterWindow inherits Window {
                                     alignment: space-between;
 
                                     Text {
-                                        text: "Session: " + root.active_session_label;
+                                        text: ThemeStrings.session_prefix + root.active_session_label;
                                         color: #d8dee9;
                                         font-size: 12px;
                                         vertical-alignment: center;
@@ -747,7 +781,7 @@ export component GreeterWindow inherits Window {
                                     }
 
                                     if (root.sessions.length > 1): Text {
-                                        text: "Switch";
+                                        text: ThemeStrings.session_switch;
                                         color: #88c0d0;
                                         font-size: 11px;
                                         font-weight: 600;
@@ -760,9 +794,9 @@ export component GreeterWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 10px;
 
-                                if (root.auth_state == "prompting" || root.is_authenticating): ActionButton {
+                                if (root.auth_state == ThemeStrings.auth_state_prompting || root.is_authenticating): ActionButton {
                                     horizontal-stretch: 1;
-                                    label: "Cancel";
+                                    label: ThemeStrings.cancel;
                                     enabled: true;
                                     primary: false;
                                     clicked => {
@@ -774,9 +808,9 @@ export component GreeterWindow inherits Window {
                                 ActionButton {
                                     horizontal-stretch: 2;
                                     label: root.is_authenticating
-                                        ? "Signing in..."
-                                        : (root.auth_state == "prompting" ? "Continue" : "Sign In");
-                                    enabled: !root.is_authenticating && root.prompt_mode != "info";
+                                        ? ThemeStrings.signing_in
+                                        : (root.auth_state == ThemeStrings.auth_state_prompting ? ThemeStrings.continue_action : ThemeStrings.sign_in);
+                                    enabled: !root.is_authenticating && root.prompt_mode != ThemeStrings.prompt_mode_info;
                                     primary: true;
                                     clicked => {
                                         root.submit-current();
@@ -794,7 +828,7 @@ export component GreeterWindow inherits Window {
                 spacing: 12px;
 
                 Text {
-                    text: "Enter: Sign in  •  Esc: Cancel  •  Tab: Navigate";
+                    text: ThemeStrings.keyboard_hint;
                     color: #7d899e;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -804,35 +838,35 @@ export component GreeterWindow inherits Window {
                     spacing: 8px;
 
                     if (root.can_suspend): PowerChip {
-                        label: "Suspend";
+                        label: ThemeStrings.suspend;
                         icon-commands: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z";
                         triggered => {
-                            root.power_action("suspend");
+                            root.power_action(ThemeStrings.power_suspend);
                         }
                     }
 
                     if (root.can_hibernate): PowerChip {
-                        label: "Hibernate";
+                        label: ThemeStrings.hibernate;
                         icon-commands: "M12 2v20M4.93 4.93l14.14 14.14M2 12h20M4.93 19.07L19.07 4.93";
                         triggered => {
-                            root.power_action("hibernate");
+                            root.power_action(ThemeStrings.power_hibernate);
                         }
                     }
 
                     if (root.can_reboot): PowerChip {
-                        label: "Reboot";
+                        label: ThemeStrings.reboot;
                         icon-commands: "M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
                         triggered => {
-                            root.power_action("reboot");
+                            root.power_action(ThemeStrings.power_reboot);
                         }
                     }
 
                     if (root.can_shutdown): PowerChip {
-                        label: "Shut Down";
+                        label: ThemeStrings.shut_down;
                         danger: true;
                         icon-commands: "M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10";
                         triggered => {
-                            root.power_action("shutdown");
+                            root.power_action(ThemeStrings.power_shutdown);
                         }
                     }
                 }

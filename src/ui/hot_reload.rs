@@ -9,6 +9,7 @@ use slint_interpreter::{ComponentHandle, ComponentInstance};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tracing::{error, info, warn};
 
+use crate::strings;
 use crate::ui::UiError;
 use crate::ui::bridge::{UiCommand, UiHandle, apply_snapshot, bind_callbacks_with_handle};
 use crate::ui::loader::load_external_theme_dir;
@@ -181,8 +182,8 @@ pub fn format_reload_error_notice(full_error: &str) -> String {
                 .map(str::trim)
                 .find(|line| !line.is_empty())
         })
-        .unwrap_or("Theme reload error");
-    format!("Hot-reload error: {detail}")
+        .unwrap_or(strings::ui::DEFAULT_RELOAD_ERROR_DETAIL);
+    strings::ui::format_reload_error_notice(detail)
 }
 
 fn report_reload_error(ui_handle: &UiHandle, full_error: &str) {

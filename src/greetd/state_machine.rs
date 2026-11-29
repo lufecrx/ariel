@@ -8,6 +8,7 @@ use tracing::{debug, warn};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::greetd::protocol::{GreetdTransport, TransportError};
+use crate::strings;
 use crate::system::sessions::LaunchSpec;
 
 /// Credentials and session launch payload submitted to initiate authentication.
@@ -434,7 +435,7 @@ impl<T: GreetdTransport> GreetdStateMachine<T> {
         self.session_active = false;
         self.state = MachineState::Idle;
         emit(AuthUpdate::Failed {
-            message: "Authentication daemon connection error".to_string(),
+            message: strings::auth::DAEMON_CONNECTION_ERROR.to_string(),
             clear_input: true,
         });
     }

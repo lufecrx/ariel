@@ -77,7 +77,7 @@ export struct SessionInfo {
 | `caps_lock` | `bool` | Best-effort Caps Lock LED state from Linux sysfs (`/sys/class/leds`). |
 | `auth_state` | `string` | Current PAM stage: `"idle"`, `"prompting"`, `"authenticating"`, `"error"`, or `"success"`. |
 | `prompt_mode` | `string` | Active input mode: `"none"`, `"visible"`, `"secret"`, or `"info"`. |
-| `prompt_label` | `string` | PAM prompt label (e.g., `"Password:"`, `"Verification code:"`). |
+| `prompt_label` | `string` | Normalized PAM prompt label without trailing CLI colon (e.g., `"Password"`, `"Verification code"`). |
 | `status_message` | `string` | Informational, biometric, or authentication error message. |
 | `is_error` | `bool` | `true` when displaying an authentication or power error. |
 | `is_authenticating` | `bool` | `true` while awaiting a response from `greetd`. |
@@ -119,6 +119,7 @@ Handle both 1-step logins and multi-step PAM challenges seamlessly:
      * `"secret"` -> render password field masked (`InputType.password`, unless toggled via reveal button).
      * `"visible"` -> render plain text (`InputType.text`).
      * `"info"` -> disable input submission cleanly while displaying `root.status_message` (for example, `"Place your finger on the sensor..."`). Ariel automatically acknowledges `Info`/`Error` messages to PAM so authentication never deadlocks.
+   * `root.prompt_label` is normalized by the backend (stripping trailing `:` and whitespace, defaulting to `"Password"`). Themes that prefer a trailing colon can append `":"` in Slint (`root.prompt_label + ":"`), or localize known labels (e.g., checking `root.auth_state != "prompting" || root.prompt_label == "Password"`).
    * Submit responses using `root.submit_auth_response(root.input_value)` rather than `submit_login`.
 3. **Reload & Startup Notices (`fallback_notice`):**
    * Render `root.fallback_notice` visibly whenever non-empty so authors notice hot-reload syntax/contract diagnostics immediately.

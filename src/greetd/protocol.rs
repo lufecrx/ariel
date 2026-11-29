@@ -12,6 +12,8 @@ use greetd_ipc::{AuthMessageType, ErrorType, Request, Response};
 use thiserror::Error;
 use tokio::net::UnixStream;
 
+use crate::strings;
+
 /// Errors produced by `greetd` IPC transport operations.
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -165,13 +167,13 @@ impl GreetdTransport for MockGreetdTransport {
                         self.stage = MockStage::Idle;
                         self.pending.push_back(Response::Error {
                             error_type: ErrorType::AuthError,
-                            description: "Username must not be empty".to_string(),
+                            description: strings::mock::EMPTY_USERNAME_ERROR.to_string(),
                         });
                     } else {
                         self.stage = MockStage::AwaitingFirstSecret;
                         self.pending.push_back(Response::AuthMessage {
                             auth_message_type: AuthMessageType::Secret,
-                            auth_message: "Password:".to_string(),
+                            auth_message: strings::mock::PASSWORD_PROMPT.to_string(),
                         });
                     }
                 }
@@ -189,21 +191,22 @@ impl GreetdTransport for MockGreetdTransport {
                                 self.stage = MockStage::AwaitingSecondFactor;
                                 self.pending.push_back(Response::AuthMessage {
                                     auth_message_type: AuthMessageType::Secret,
-                                    auth_message: "Verification code:".to_string(),
+                                    auth_message: strings::mock::SECOND_FACTOR_PROMPT.to_string(),
                                 });
                             }
                             Some("finger") => {
                                 self.stage = MockStage::AwaitingInfoAck;
                                 self.pending.push_back(Response::AuthMessage {
                                     auth_message_type: AuthMessageType::Info,
-                                    auth_message: "Place your finger on the sensor...".to_string(),
+                                    auth_message: strings::mock::FINGERPRINT_INFO_MESSAGE
+                                        .to_string(),
                                 });
                             }
                             _ => {
                                 self.stage = MockStage::Idle;
                                 self.pending.push_back(Response::Error {
                                     error_type: ErrorType::AuthError,
-                                    description: "Authentication failed (mock)".to_string(),
+                                    description: strings::mock::AUTH_FAILED_ERROR.to_string(),
                                 });
                             }
                         },
@@ -215,7 +218,7 @@ impl GreetdTransport for MockGreetdTransport {
                                 self.stage = MockStage::Idle;
                                 self.pending.push_back(Response::Error {
                                     error_type: ErrorType::AuthError,
-                                    description: "Invalid verification code (mock)".to_string(),
+                                    description: strings::mock::INVALID_CODE_ERROR.to_string(),
                                 });
                             }
                         }
@@ -226,8 +229,7 @@ impl GreetdTransport for MockGreetdTransport {
                         MockStage::Idle | MockStage::Authenticated => {
                             self.pending.push_back(Response::Error {
                                 error_type: ErrorType::Error,
-                                description: "Unexpected PostAuthMessageResponse in mock state"
-                                    .to_string(),
+                                description: strings::mock::UNEXPECTED_POST_AUTH_ERROR.to_string(),
                             });
                         }
                     }
@@ -239,7 +241,7 @@ impl GreetdTransport for MockGreetdTransport {
                     } else {
                         self.pending.push_back(Response::Error {
                             error_type: ErrorType::Error,
-                            description: "StartSession called before authentication".to_string(),
+                            description: strings::mock::START_BEFORE_AUTH_ERROR.to_string(),
                         });
                     }
                 }

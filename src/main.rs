@@ -31,6 +31,7 @@ use ariel::greetd::protocol::{GreetdTransport, MockGreetdTransport, UnixGreetdTr
 use ariel::greetd::state_machine::{
     AuthSubmission, AuthUpdate, GreetdStateMachine, PamResponseInput, StateMachineError,
 };
+use ariel::strings;
 use ariel::system::leds::read_system_caps_lock;
 use ariel::system::power::{
     PowerActionKind, detect_system_power_capabilities, perform_system_power_action,
@@ -309,8 +310,7 @@ fn spawn_backend_task(
                 push_auth_update(
                     &auth_handle,
                     AuthUpdate::Failed {
-                        message: "GREETD_SOCK is not set (use --mock for local preview)"
-                            .to_string(),
+                        message: strings::auth::MISSING_GREETD_SOCK.to_string(),
                         clear_input: true,
                     },
                 );
@@ -438,7 +438,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                     push_auth_update(
                         &handle,
                         AuthUpdate::Failed {
-                            message: "No desktop session selected".to_string(),
+                            message: strings::auth::NO_SESSION_SELECTED.to_string(),
                             clear_input: true,
                         },
                     );
@@ -549,11 +549,7 @@ async fn handle_power_action(handle: &UiHandle, raw_action: &str, mock_mode: boo
         match PowerActionKind::parse(raw_action) {
             Ok(kind) => {
                 info!(action = %kind, "simulated power action in --mock mode");
-                push_power_status(
-                    handle,
-                    format!("Mock power action simulated: {kind}"),
-                    false,
-                );
+                push_power_status(handle, strings::mock::format_power_status(&kind), false);
             }
             Err(err) => {
                 warn!(error = %err, "ignored invalid power action in --mock mode");

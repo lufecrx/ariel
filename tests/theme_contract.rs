@@ -18,8 +18,10 @@ use ariel::system::users::SystemUser;
 use ariel::ui::UiError;
 use ariel::ui::bridge::{
     InitialUiState, UiCommand, UiHandle, apply_initial_state, apply_snapshot, bind_callbacks,
-    bind_callbacks_with_handle, format_clock_texts, parse_chrono_locale,
+    bind_callbacks_with_handle, format_clock_texts, normalize_prompt_label, parse_chrono_locale,
+    push_auth_update,
 };
+use ariel::ui::contract::{AuthState, UiPromptMode};
 use ariel::ui::fallback::{compile_embedded_default, embedded_main_source};
 use ariel::ui::hot_reload::{format_reload_error_notice, is_relevant_theme_path};
 use ariel::ui::loader::load_greeter_ui;
@@ -481,9 +483,9 @@ fn ui_handle_preserves_non_secret_state_across_instance_swaps() {
         label: "Verification code:".to_string(),
     };
     let mut snap = handle.snapshot();
-    snap.auth_state = "prompting".to_string();
+    snap.auth_state = AuthState::Prompting;
     snap.prompt_mode = update.clone_mode();
-    snap.prompt_label = "Verification code:".to_string();
+    snap.prompt_label = normalize_prompt_label("Verification code:");
     snap.fallback_notice.clear();
 
     let def2 = compile_embedded_default().unwrap();
@@ -502,7 +504,7 @@ fn ui_handle_preserves_non_secret_state_across_instance_swaps() {
     );
     assert_eq!(
         inst2.get_property("prompt_label").unwrap(),
-        Value::String(SharedString::from("Verification code:"))
+        Value::String(SharedString::from("Verification code"))
     );
     assert_eq!(
         inst2.get_property("input_value").unwrap(),
@@ -515,16 +517,91 @@ fn ui_handle_preserves_non_secret_state_across_instance_swaps() {
 }
 
 trait AuthUpdateExt {
-    fn clone_mode(&self) -> String;
+    fn clone_mode(&self) -> UiPromptMode;
 }
 
 impl AuthUpdateExt for AuthUpdate {
-    fn clone_mode(&self) -> String {
+    fn clone_mode(&self) -> UiPromptMode {
         match self {
-            Self::Prompt { mode, .. } => mode.as_contract_str().to_string(),
-            _ => "none".to_string(),
+            Self::Prompt { mode, .. } => UiPromptMode::from(*mode),
+            _ => UiPromptMode::None,
         }
     }
+}
+
+#[test]
+fn normalize_prompt_label_strips_cli_colons_and_falls_back_on_blank() {
+    assert_eq!(normalize_prompt_label("Password:"), "Password");
+    assert_eq!(normalize_prompt_label("  Password:  "), "Password");
+    assert_eq!(
+        normalize_prompt_label("Verification code:"),
+        "Verification code"
+    );
+    assert_eq!(normalize_prompt_label(""), "Password");
+    assert_eq!(normalize_prompt_label("   :   "), "Password");
+}
+
+#[test]
+fn contract_state_enums_match_contract_v1_strings() {
+    assert_eq!(AuthState::Idle.as_contract_str(), "idle");
+    assert_eq!(AuthState::Prompting.as_contract_str(), "prompting");
+    assert_eq!(
+        AuthState::Authenticating.as_contract_str(),
+        "authenticating"
+    );
+    assert_eq!(AuthState::Error.as_contract_str(), "error");
+    assert_eq!(AuthState::Success.as_contract_str(), "success");
+
+    assert_eq!(UiPromptMode::None.as_contract_str(), "none");
+    assert_eq!(UiPromptMode::Visible.as_contract_str(), "visible");
+    assert_eq!(UiPromptMode::Secret.as_contract_str(), "secret");
+    assert_eq!(UiPromptMode::Info.as_contract_str(), "info");
+    assert_eq!(
+        UiPromptMode::from(PromptMode::Visible),
+        UiPromptMode::Visible
+    );
+    assert_eq!(UiPromptMode::from(PromptMode::Secret), UiPromptMode::Secret);
+}
+
+#[test]
+fn push_auth_update_normalizes_pam_prompt_label_in_snapshot() {
+    ensure_headless_platform();
+    let def = compile_embedded_default().unwrap();
+    let inst = def.create().unwrap();
+    let initial = InitialUiState {
+        users: Vec::new(),
+        sessions: Vec::new(),
+        selected_user_index: -1,
+        selected_session_index: -1,
+        allow_manual_user: true,
+        time_text: "19:40".to_string(),
+        date_text: "Sunday, November 29".to_string(),
+        hostname: "ariel-test".to_string(),
+        caps_lock: false,
+        power: PowerCapabilities::default(),
+        fallback_notice: None,
+    };
+    apply_initial_state(&inst, &initial).unwrap();
+    let handle = UiHandle::new(&inst, &initial);
+
+    push_auth_update(
+        &handle,
+        AuthUpdate::Prompt {
+            mode: PromptMode::Secret,
+            label: "Password:".to_string(),
+        },
+    );
+
+    let snap = handle.snapshot();
+    assert_eq!(snap.auth_state, AuthState::Prompting);
+    assert_eq!(snap.prompt_mode, UiPromptMode::Secret);
+    assert_eq!(snap.prompt_label, "Password");
+
+    apply_snapshot(&inst, &snap).unwrap();
+    assert_eq!(
+        inst.get_property("prompt_label").unwrap(),
+        Value::String(SharedString::from("Password"))
+    );
 }
 
 #[test]
