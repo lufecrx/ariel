@@ -494,11 +494,13 @@ export component GreeterWindow inherits Window {
                                     border-radius: 8px;
                                     border-width: 1px;
                                     border-color: root.using_manual_user ? #88c0d0 : #ffffff18;
-                                    background: root.using_manual_user ? #5e81ac44 : (other-touch.has-hover ? #ffffff16 : #ffffff0a);
+                                    background: root.using_manual_user
+                                        ? #5e81ac44
+                                        : ((other-touch.enabled && other-touch.has-hover) ? #ffffff16 : #ffffff0a);
 
                                     other-touch := TouchArea {
-                                        enabled: !root.is_authenticating;
-                                        mouse-cursor: pointer;
+                                        enabled: !root.is_authenticating && root.auth_state != "prompting";
+                                        mouse-cursor: self.enabled ? pointer : default;
                                         clicked => {
                                             root.manual_user_mode = !root.manual_user_mode;
                                             if (root.manual_user_mode) {
@@ -511,7 +513,7 @@ export component GreeterWindow inherits Window {
 
                                     Text {
                                         text: "Other";
-                                        color: #d8dee9;
+                                        color: other-touch.enabled ? #d8dee9 : #98a2b3;
                                         font-size: 12px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
