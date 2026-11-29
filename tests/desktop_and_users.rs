@@ -400,4 +400,37 @@ fn example_configs_parse_cleanly_and_match_defaults() {
             .and_then(toml::Value::as_str),
         Some("greeter")
     );
+    assert_eq!(
+        greetd_toml
+            .get("default_session")
+            .and_then(|d| d.get("command"))
+            .and_then(toml::Value::as_str),
+        Some("labwc -C /etc/ariel/labwc -S /usr/bin/ariel")
+    );
+
+    let labwc_rc = manifest_dir.join("config/labwc/rc.xml");
+    let labwc_raw = fs::read_to_string(&labwc_rc).unwrap();
+    let labwc_no_comments = strip_xml_comments(&labwc_raw);
+    assert!(labwc_no_comments.contains("<tap>yes</tap>"));
+    assert!(labwc_no_comments.contains("<keepBorder>no</keepBorder>"));
+    assert!(labwc_no_comments.contains("<maximizedDecoration>none</maximizedDecoration>"));
+    assert!(labwc_no_comments.contains("<keybind "));
+    assert!(labwc_no_comments.contains("<mousebind "));
+    assert!(labwc_no_comments.contains("<action name=\"Maximize\" direction=\"both\" />"));
+    assert!(!labwc_no_comments.contains("<default"));
+}
+
+fn strip_xml_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 4..];
+        let end = after_start
+            .find("-->")
+            .expect("unclosed XML comment in config/labwc/rc.xml");
+        rest = &after_start[end + 3..];
+    }
+    out.push_str(rest);
+    out
 }

@@ -8,12 +8,12 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/lufecrx/ariel'
 license=('MIT')
 depends=(
-    'cage'
     'fontconfig'
     'freetype2'
     'gcc-libs'
     'glibc'
     'greetd'
+    'labwc'
     'libglvnd'
     'libxkbcommon'
     'wayland'
@@ -21,11 +21,12 @@ depends=(
 makedepends=('cargo')
 optdepends=(
     'accountsservice: cached user list and avatar discovery'
+    'cage: optional minimal single-window kiosk compositor (no touchpad tap-to-click)'
     'polkit: optional non-interactive greeter power actions'
     'uwsm: wrap Wayland sessions via uwsm start'
     'xorg-xinit: startx wrapper support for X11 sessions'
 )
-backup=('etc/ariel/config.toml')
+backup=('etc/ariel/config.toml' 'etc/ariel/labwc/rc.xml')
 install=ariel.install
 options=('!lto')
 # Replace 'SKIP' with tag tarball SHA256 (`updpkgsums`) once v${pkgver} is published.
@@ -65,6 +66,7 @@ package() {
 
     install -Dm755 "target/release/${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
     install -Dm644 "config/config.example.toml" "${pkgdir}/etc/${pkgname}/config.toml"
+    install -Dm644 "config/labwc/rc.xml" "${pkgdir}/etc/${pkgname}/labwc/rc.xml"
 
     # Install built-in theme to `/usr/share/ariel/themes/default/` (755 dirs, 644 files).
     find themes/default -type d -exec install -d -m755 "${pkgdir}/usr/share/${pkgname}/{}" \;

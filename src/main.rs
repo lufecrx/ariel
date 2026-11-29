@@ -264,6 +264,14 @@ fn main() -> ExitCode {
         None
     };
 
+    if let Err(err) = slint::set_xdg_app_id("ariel") {
+        warn!(error = %err, "failed to set Wayland xdg_app_id");
+    }
+    if !cli.mock {
+        // Ensure production greeter windows fill the entire output regardless of theme defaults.
+        loaded_ui.instance.window().set_fullscreen(true);
+    }
+
     info!(
         mock = cli.mock,
         hot_reload = cli.hot_reload,
@@ -552,7 +560,7 @@ fn finish_authenticated_session(
         }
     }
 
-    // `greetd` cannot launch the user session until the greeter and `cage` exit.
+    // `greetd` cannot launch the user session until the greeter and Wayland compositor exit.
     let _ = slint::invoke_from_event_loop(|| {
         let _ = slint::quit_event_loop();
     });

@@ -24,12 +24,13 @@
 ## Dependencies
 
 ### Runtime Requirements (Arch Linux / CachyOS)
-* `cage` — single-window kiosk Wayland compositor (`cage -s -m last`)
+* `labwc` — hardened Wayland compositor session with `libinput` touchpad tap-to-click support via `/etc/ariel/labwc/rc.xml`
 * `greetd` — login daemon managing PAM and VT allocation
 * `fontconfig`, `freetype2`, `gcc-libs`, `glibc`, `libglvnd`, `libxkbcommon`, `wayland`
 
 ### Optional Runtime Integrations
 * `accountsservice` — cached user list and avatar `IconFile` discovery (falls back cleanly to `/etc/passwd` + `/etc/login.defs`)
+* `cage` — optional minimal single-window kiosk alternative (`cage -d -s -m last`; lacks `libinput` tap-to-click configuration)
 * `uwsm` — Universal Wayland Session Manager (`use_uwsm = true`)
 * `polkit` — allows optional `50-ariel-greeter.rules` authorization for `systemd-logind` power buttons
 * `xorg-xinit` — wrapper execution if enabling legacy X11 sessions (`enable_x11 = true`)
@@ -56,9 +57,10 @@ After building and installing the package (`makepkg -si`), configure `/etc/greet
 ```bash
 cargo build --release --locked
 
-# Install binary, global config, default theme, and runtime state directory
+# Install binary, global config, hardened labwc config, default theme, and runtime state directory
 sudo install -Dm755 target/release/ariel /usr/bin/ariel
 sudo install -Dm644 config/config.example.toml /etc/ariel/config.toml
+sudo install -Dm644 config/labwc/rc.xml /etc/ariel/labwc/rc.xml
 sudo install -d -m755 /usr/share/ariel/themes/default
 sudo install -Dm644 themes/default/theme.toml themes/default/main.slint -t /usr/share/ariel/themes/default/
 sudo install -d -m750 -o greeter -g greeter /var/lib/ariel
@@ -73,7 +75,7 @@ Copy [`config/greetd-config.example.toml`](./config/greetd-config.example.toml) 
 vt = 1
 
 [default_session]
-command = "cage -s -m last -- /usr/bin/ariel"
+command = "labwc -C /etc/ariel/labwc -S /usr/bin/ariel"
 user = "greeter"
 ```
 
@@ -83,7 +85,7 @@ Enable `greetd` for graphical boot (disable any previous display manager such as
 sudo systemctl enable greetd.service
 ```
 
-> **Multi-Monitor Note:** `cage` is a single-window kiosk compositor. Ariel targets `cage -s -m last` in production so a single fullscreen surface renders cleanly on the active/last display without distortion. Using `-m extend` stretches a single window across outputs (themes center the login card responsively). Independent per-monitor windows (`zwlr_layer_shell_v1`) are post-v1 scope.
+> **Compositor & Multi-Monitor Note:** By default, Ariel uses `labwc -C /etc/ariel/labwc -S /usr/bin/ariel` with `/etc/ariel/labwc/rc.xml` so touchpad tap-to-click works out of the box with desktop shortcuts disabled and fullscreen sizing enforced. If you prefer `cage` as a minimal single-window alternative (noting `cage` does not configure `libinput` tap-to-click), launch `cage -d -s -m last -- /usr/bin/ariel` (`-d` disables client-side decorations). Independent per-monitor `zwlr_layer_shell_v1` windows are post-v1 scope.
 
 ---
 
@@ -108,7 +110,7 @@ Preview Ariel safely inside your existing Wayland session or an isolated nested 
 ```bash
 cargo run -- --mock
 # Or inside a nested kiosk compositor:
-cage -- cargo run -- --mock
+cage -d -- cargo run -- --mock
 ```
 
 In `--mock` mode:
@@ -142,7 +144,7 @@ On VMs (QEMU/VirtIO without 3D, VirtualBox) or early-boot hardware with unavaila
 
 ```toml
 [default_session]
-command = "env SLINT_BACKEND=winit-software cage -s -m last -- /usr/bin/ariel"
+command = "env SLINT_BACKEND=winit-software labwc -C /etc/ariel/labwc -S /usr/bin/ariel"
 user = "greeter"
 ```
 

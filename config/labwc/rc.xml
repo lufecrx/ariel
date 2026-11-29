@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+  </core>
+
+  <theme>
+    <keepBorder>no</keepBorder>
+    <maximizedDecoration>none</maximizedDecoration>
+  </theme>
+
+  <libinput>
+    <device category="touchpad">
+      <tap>yes</tap>
+      <tapButtonMap>lrm</tapButtonMap>
+    </device>
+  </libinput>
+
+  <!-- Explicit no-op bindings (omitting the default element) prevent labwc from
+       loading built-in shortcuts (terminal, launcher, window close, workspace switch). -->
+  <keyboard>
+    <keybind key="W-Return"><action name="None" /></keybind>
+    <keybind key="A-F3"><action name="None" /></keybind>
+    <keybind key="A-F4"><action name="None" /></keybind>
+    <keybind key="A-Tab"><action name="None" /></keybind>
+  </keyboard>
+
+  <!-- Explicit Client focus/raise binding (omitting the default element) prevents
+       labwc from loading Root context menus and Alt-drag/resize mouse bindings. -->
+  <mouse>
+    <context name="Client">
+      <mousebind button="Left" action="Press">
+        <action name="Focus" />
+        <action name="Raise" />
+      </mousebind>
+    </context>
+  </mouse>
+
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no">
+      <action name="Maximize" direction="both" />
+    </windowRule>
+  </windowRules>
+</labwc_config>

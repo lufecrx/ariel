@@ -2,10 +2,10 @@ post_install() {
     cat <<'EOF'
 ==> Ariel has been installed.
 ==>
-==> 1. Configure /etc/greetd/config.toml to launch Ariel inside cage, e.g.:
+==> 1. Configure /etc/greetd/config.toml to launch Ariel inside labwc, e.g.:
 ==>      cp /usr/share/doc/ariel/greetd-config.example.toml /etc/greetd/config.toml
 ==>
-==> 2. Customize /etc/ariel/config.toml if desired.
+==> 2. Customize /etc/ariel/config.toml or /etc/ariel/labwc/rc.xml if desired.
 ==>
 ==> 3. Optional: if `systemd-logind` power buttons are hidden under your host
 ==>    Polkit policy, install the example Polkit rule:

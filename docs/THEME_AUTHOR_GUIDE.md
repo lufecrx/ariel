@@ -164,6 +164,6 @@ ariel --hot-reload --theme ./my-theme --mock
 Test fullscreen kiosk ergonomics or VM software fallback inside your current session:
 
 ```bash
-cage -- ariel --theme ./my-theme --mock
+cage -d -- ariel --theme ./my-theme --mock
 SLINT_BACKEND=winit-software ariel --theme ./my-theme --mock
 ```

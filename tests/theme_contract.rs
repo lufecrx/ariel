@@ -409,6 +409,10 @@ fn validate_theme_dir_accepts_repo_default_theme() {
     let manifest = validate_theme_dir(&default_dir).unwrap();
     assert_eq!(manifest.name, "Ariel Default");
     assert_eq!(manifest.contract_version, 1);
+    assert!(
+        embedded_main_source().unwrap().contains("no-frame: true;"),
+        "default theme must disable client-side decorations via `no-frame: true;`"
+    );
 }
 
 #[test]
