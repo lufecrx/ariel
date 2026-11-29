@@ -13,5 +13,3 @@ packaging/arch/*.pkg.tar.*
 packaging/arch/*.tar.gz
 packaging/arch/*.log
 
-/plan-greeter-slint-rust.md
-AGENTS.md
