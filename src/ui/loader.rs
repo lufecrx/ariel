@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use slint_interpreter::{Compiler, ComponentInstance};
+use slint_interpreter::ComponentInstance;
 use tracing::{info, warn};
 
 use crate::config::resolve_theme_dir;
@@ -100,19 +100,8 @@ pub fn try_load_external_theme(
 
 /// Compiles, validates, and instantiates an already-resolved theme directory.
 pub fn load_external_theme_dir(theme_dir: &Path) -> Result<ComponentInstance, UiError> {
-    let (_manifest, entry_path) = validator::parse_and_validate_manifest(theme_dir)?;
-
-    let mut compiler = Compiler::default();
-    compiler.set_include_paths(vec![theme_dir.to_path_buf()]);
-
-    let result = spin_on::spin_on(compiler.build_from_path(&entry_path));
-    let definition = validator::validate_compilation_result(&result)?;
-    let instance = definition
-        .create()
-        .map_err(|err| UiError::Instantiate(err.to_string()))?;
-    validator::validate_instance_structs(&instance)?;
-
-    Ok(instance)
+    let (_manifest, definition) = validator::compile_theme_dir(theme_dir)?;
+    validator::instantiate_and_validate(&definition)
 }
 
 fn instantiate_embedded_default(
@@ -120,10 +109,7 @@ fn instantiate_embedded_default(
     fallback_notice: Option<String>,
 ) -> Result<LoadedUi, UiError> {
     let definition = fallback::compile_embedded_default()?;
-    let instance = definition
-        .create()
-        .map_err(|err| UiError::Instantiate(err.to_string()))?;
-    validator::validate_instance_structs(&instance)?;
+    let instance = validator::instantiate_and_validate(&definition)?;
 
     Ok(LoadedUi {
         instance,

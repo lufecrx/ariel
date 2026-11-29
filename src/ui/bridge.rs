@@ -1,7 +1,7 @@
 //! Thread-safe bridge between the main-thread Slint `ComponentInstance` and the Tokio backend.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Local, Locale};
 use slint::{ModelRc, VecModel, Weak};
@@ -147,13 +147,13 @@ pub struct UiStateSnapshot {
     pub is_error: bool,
     /// Authentication spinner flag.
     pub is_authenticating: bool,
-    /// Power capability flags.
+    /// Whether `systemd-logind` permits non-interactive system shutdown.
     pub can_shutdown: bool,
-    /// Power capability flags.
+    /// Whether `systemd-logind` permits non-interactive system reboot.
     pub can_reboot: bool,
-    /// Power capability flags.
+    /// Whether `systemd-logind` permits non-interactive suspend to RAM.
     pub can_suspend: bool,
-    /// Power capability flags.
+    /// Whether `systemd-logind` permits non-interactive hibernation to disk.
     pub can_hibernate: bool,
     /// Fallback or hot-reload error notice banner text.
     pub fallback_notice: String,
@@ -228,55 +228,40 @@ impl UiHandle {
 
     /// Returns a cloned snapshot of the current non-secret UI state.
     pub fn snapshot(&self) -> UiStateSnapshot {
-        match self.slot.lock() {
-            Ok(guard) => guard.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
-        }
+        self.lock_slot().snapshot.clone()
     }
 
     /// Returns the latest `Weak<ComponentInstance>` target.
     pub fn current_weak(&self) -> Weak<ComponentInstance> {
-        match self.slot.lock() {
-            Ok(guard) => guard.weak.clone(),
-            Err(poisoned) => poisoned.into_inner().weak.clone(),
-        }
+        self.lock_slot().weak.clone()
     }
 
     /// Swaps the active `Weak<ComponentInstance>` and resets `fallback_notice` after a clean reload.
     pub fn swap_instance(&self, next_weak: Weak<ComponentInstance>, fallback_notice: String) {
-        let mut guard = match self.slot.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = self.lock_slot();
         guard.weak = next_weak;
         guard.snapshot.fallback_notice = fallback_notice;
     }
 
     /// Updates the cached `fallback_notice` and pushes it to the live UI window.
     pub fn push_fallback_notice(&self, notice: String) {
-        {
-            let mut guard = match self.slot.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.snapshot.fallback_notice = notice.clone();
-        }
+        let notice_for_ui = notice.clone();
+        update_live_ui(
+            self,
+            move |snap| snap.fallback_notice = notice,
+            move |inst| set_prop_str(inst, "fallback_notice", &notice_for_ui),
+        );
+    }
 
-        let handle = self.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            let weak = handle.current_weak();
-            if let Some(inst) = weak.upgrade() {
-                let _ =
-                    inst.set_property("fallback_notice", Value::String(SharedString::from(notice)));
-            }
-        });
+    fn lock_slot(&self) -> MutexGuard<'_, UiSlot> {
+        match self.slot.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
     fn mutate_snapshot(&self, mutator: impl FnOnce(&mut UiStateSnapshot)) {
-        let mut guard = match self.slot.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = self.lock_slot();
         mutator(&mut guard.snapshot);
     }
 }
@@ -422,22 +407,12 @@ pub fn bind_callbacks_with_handle(
 
             handle.mutate_snapshot(|snap| {
                 snap.selected_session_index = session_index;
-                snap.is_error = false;
-                snap.is_authenticating = true;
-                snap.auth_state = "authenticating".to_string();
-                snap.status_message.clear();
+                set_snapshot_authenticating(snap);
             });
 
             if let Some(inst) = weak.upgrade() {
                 // Immediately clear UI input buffer and show authenticating indicator.
-                let _ = inst.set_property("input_value", Value::String(SharedString::new()));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ = inst.set_property("is_authenticating", Value::Bool(true));
-                let _ = inst.set_property(
-                    "auth_state",
-                    Value::String(SharedString::from("authenticating")),
-                );
-                let _ = inst.set_property("status_message", Value::String(SharedString::new()));
+                apply_authenticating_props(&inst);
             }
 
             let _ = tx.send(UiCommand::SubmitLogin {
@@ -456,22 +431,10 @@ pub fn bind_callbacks_with_handle(
         set_cb(instance, "submit_auth_response", move |args| {
             let response = Zeroizing::new(extract_string(args.first()));
 
-            handle.mutate_snapshot(|snap| {
-                snap.is_error = false;
-                snap.is_authenticating = true;
-                snap.auth_state = "authenticating".to_string();
-                snap.status_message.clear();
-            });
+            handle.mutate_snapshot(set_snapshot_authenticating);
 
             if let Some(inst) = weak.upgrade() {
-                let _ = inst.set_property("input_value", Value::String(SharedString::new()));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ = inst.set_property("is_authenticating", Value::Bool(true));
-                let _ = inst.set_property(
-                    "auth_state",
-                    Value::String(SharedString::from("authenticating")),
-                );
-                let _ = inst.set_property("status_message", Value::String(SharedString::new()));
+                apply_authenticating_props(&inst);
             }
 
             let _ = tx.send(UiCommand::SubmitAuthResponse { response });
@@ -484,26 +447,10 @@ pub fn bind_callbacks_with_handle(
         let tx = tx.clone();
         let handle = handle.clone();
         set_cb(instance, "cancel_login", move |_args| {
-            handle.mutate_snapshot(|snap| {
-                snap.is_authenticating = false;
-                snap.is_error = false;
-                snap.auth_state = "idle".to_string();
-                snap.prompt_mode = "none".to_string();
-                snap.prompt_label = "Password".to_string();
-                snap.status_message.clear();
-            });
+            handle.mutate_snapshot(set_snapshot_idle);
 
             if let Some(inst) = weak.upgrade() {
-                let _ = inst.set_property("input_value", Value::String(SharedString::new()));
-                let _ = inst.set_property("is_authenticating", Value::Bool(false));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ = inst.set_property("auth_state", Value::String(SharedString::from("idle")));
-                let _ = inst.set_property("prompt_mode", Value::String(SharedString::from("none")));
-                let _ = inst.set_property(
-                    "prompt_label",
-                    Value::String(SharedString::from("Password")),
-                );
-                let _ = inst.set_property("status_message", Value::String(SharedString::new()));
+                apply_idle_props(&inst);
             }
 
             let _ = tx.send(UiCommand::CancelLogin);
@@ -524,8 +471,8 @@ pub fn bind_callbacks_with_handle(
             });
             if let Some(inst) = weak.upgrade() {
                 let _ = inst.set_property("selected_user_index", Value::Number(f64::from(index)));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ = inst.set_property("status_message", Value::String(SharedString::new()));
+                set_prop_bool(&inst, "is_error", false);
+                set_prop_str(&inst, "status_message", "");
             }
             let _ = tx.send(UiCommand::SelectUser { index });
             Value::Void
@@ -550,7 +497,6 @@ pub fn bind_callbacks_with_handle(
     }
 
     {
-        let tx = tx;
         set_cb(instance, "power_action", move |args| {
             let action = extract_string(args.first());
             let _ = tx.send(UiCommand::PowerAction { action });
@@ -563,161 +509,176 @@ pub fn bind_callbacks_with_handle(
 
 /// Dispatches an [`AuthUpdate`] from the Tokio backend onto the active Slint UI instance.
 pub fn push_auth_update(handle: &UiHandle, update: AuthUpdate) {
-    handle.mutate_snapshot(|snap| match &update {
-        AuthUpdate::Prompt { mode, label } => {
-            snap.is_authenticating = false;
-            snap.is_error = false;
-            snap.auth_state = "prompting".to_string();
-            snap.prompt_mode = mode.as_contract_str().to_string();
-            snap.prompt_label = label.clone();
-        }
-        AuthUpdate::Status { message, is_error } => {
-            snap.is_error = *is_error;
-            snap.prompt_mode = "info".to_string();
-            snap.status_message = message.clone();
-        }
-        AuthUpdate::Failed { message, .. } => {
-            snap.is_authenticating = false;
-            snap.is_error = true;
-            snap.auth_state = "error".to_string();
-            snap.prompt_mode = "none".to_string();
-            snap.prompt_label = "Password".to_string();
-            snap.status_message = message.clone();
-        }
-        AuthUpdate::Cancelled => {
-            snap.is_authenticating = false;
-            snap.is_error = false;
-            snap.auth_state = "idle".to_string();
-            snap.prompt_mode = "none".to_string();
-            snap.prompt_label = "Password".to_string();
-            snap.status_message.clear();
-        }
-        AuthUpdate::SessionStarted => {
-            snap.is_authenticating = false;
-            snap.is_error = false;
-            snap.auth_state = "success".to_string();
-            snap.status_message.clear();
-        }
-    });
-
-    let handle = handle.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        let weak = handle.current_weak();
-        let Some(inst) = weak.upgrade() else {
-            return;
-        };
-
-        match update {
+    let snap_update = update.clone();
+    update_live_ui(
+        handle,
+        move |snap| match snap_update {
             AuthUpdate::Prompt { mode, label } => {
-                let _ = inst.set_property("is_authenticating", Value::Bool(false));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ =
-                    inst.set_property("auth_state", Value::String(SharedString::from("prompting")));
-                let _ = inst.set_property(
-                    "prompt_mode",
-                    Value::String(SharedString::from(mode.as_contract_str())),
-                );
-                let _ = inst.set_property("prompt_label", Value::String(SharedString::from(label)));
-                let _ = inst.set_property("input_value", Value::String(SharedString::new()));
+                snap.is_authenticating = false;
+                snap.is_error = false;
+                snap.auth_state = "prompting".to_string();
+                snap.prompt_mode = mode.as_contract_str().to_string();
+                snap.prompt_label = label;
             }
             AuthUpdate::Status { message, is_error } => {
-                let _ = inst.set_property("is_error", Value::Bool(is_error));
-                let _ = inst.set_property("prompt_mode", Value::String(SharedString::from("info")));
-                let _ =
-                    inst.set_property("status_message", Value::String(SharedString::from(message)));
+                snap.is_error = is_error;
+                snap.prompt_mode = "info".to_string();
+                snap.status_message = message;
+            }
+            AuthUpdate::Failed { message, .. } => {
+                snap.is_authenticating = false;
+                snap.is_error = true;
+                snap.auth_state = "error".to_string();
+                snap.prompt_mode = "none".to_string();
+                snap.prompt_label = "Password".to_string();
+                snap.status_message = message;
+            }
+            AuthUpdate::Cancelled => set_snapshot_idle(snap),
+            AuthUpdate::SessionStarted => {
+                snap.is_authenticating = false;
+                snap.is_error = false;
+                snap.auth_state = "success".to_string();
+                snap.status_message.clear();
+            }
+        },
+        move |inst| match update {
+            AuthUpdate::Prompt { mode, label } => {
+                set_prop_bool(inst, "is_authenticating", false);
+                set_prop_bool(inst, "is_error", false);
+                set_prop_str(inst, "auth_state", "prompting");
+                set_prop_str(inst, "prompt_mode", mode.as_contract_str());
+                set_prop_str(inst, "prompt_label", &label);
+                set_prop_str(inst, "input_value", "");
+            }
+            AuthUpdate::Status { message, is_error } => {
+                set_prop_bool(inst, "is_error", is_error);
+                set_prop_str(inst, "prompt_mode", "info");
+                set_prop_str(inst, "status_message", &message);
             }
             AuthUpdate::Failed {
                 message,
                 clear_input,
             } => {
                 if clear_input {
-                    let _ = inst.set_property("input_value", Value::String(SharedString::new()));
+                    set_prop_str(inst, "input_value", "");
                 }
-                let _ = inst.set_property("is_authenticating", Value::Bool(false));
-                let _ = inst.set_property("is_error", Value::Bool(true));
-                let _ = inst.set_property("auth_state", Value::String(SharedString::from("error")));
-                let _ = inst.set_property("prompt_mode", Value::String(SharedString::from("none")));
-                let _ = inst.set_property(
-                    "prompt_label",
-                    Value::String(SharedString::from("Password")),
-                );
-                let _ =
-                    inst.set_property("status_message", Value::String(SharedString::from(message)));
+                set_prop_bool(inst, "is_authenticating", false);
+                set_prop_bool(inst, "is_error", true);
+                set_prop_str(inst, "auth_state", "error");
+                set_prop_str(inst, "prompt_mode", "none");
+                set_prop_str(inst, "prompt_label", "Password");
+                set_prop_str(inst, "status_message", &message);
             }
-            AuthUpdate::Cancelled => {
-                let _ = inst.set_property("input_value", Value::String(SharedString::new()));
-                let _ = inst.set_property("is_authenticating", Value::Bool(false));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ = inst.set_property("auth_state", Value::String(SharedString::from("idle")));
-                let _ = inst.set_property("prompt_mode", Value::String(SharedString::from("none")));
-                let _ = inst.set_property(
-                    "prompt_label",
-                    Value::String(SharedString::from("Password")),
-                );
-                let _ = inst.set_property("status_message", Value::String(SharedString::new()));
-            }
+            AuthUpdate::Cancelled => apply_idle_props(inst),
             AuthUpdate::SessionStarted => {
-                let _ = inst.set_property("input_value", Value::String(SharedString::new()));
-                let _ = inst.set_property("is_authenticating", Value::Bool(false));
-                let _ = inst.set_property("is_error", Value::Bool(false));
-                let _ =
-                    inst.set_property("auth_state", Value::String(SharedString::from("success")));
-                let _ = inst.set_property("status_message", Value::String(SharedString::new()));
+                set_prop_str(inst, "input_value", "");
+                set_prop_bool(inst, "is_authenticating", false);
+                set_prop_bool(inst, "is_error", false);
+                set_prop_str(inst, "auth_state", "success");
+                set_prop_str(inst, "status_message", "");
             }
-        }
-    });
+        },
+    );
 }
 
 /// Schedules a clock property update on the active Slint UI instance.
 pub fn push_clock_texts(handle: &UiHandle, time_text: String, date_text: String) {
-    handle.mutate_snapshot(|snap| {
-        snap.time_text = time_text.clone();
-        snap.date_text = date_text.clone();
-    });
-
-    let handle = handle.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        let weak = handle.current_weak();
-        let Some(inst) = weak.upgrade() else {
-            return;
-        };
-        let _ = inst.set_property("time_text", Value::String(SharedString::from(time_text)));
-        let _ = inst.set_property("date_text", Value::String(SharedString::from(date_text)));
-    });
+    let time_for_ui = time_text.clone();
+    let date_for_ui = date_text.clone();
+    update_live_ui(
+        handle,
+        move |snap| {
+            snap.time_text = time_text;
+            snap.date_text = date_text;
+        },
+        move |inst| {
+            set_prop_str(inst, "time_text", &time_for_ui);
+            set_prop_str(inst, "date_text", &date_for_ui);
+        },
+    );
 }
 
 /// Schedules a Caps Lock LED property update on the active Slint UI instance.
 pub fn push_caps_lock(handle: &UiHandle, caps_lock: bool) {
-    handle.mutate_snapshot(|snap| {
-        snap.caps_lock = caps_lock;
-    });
-
-    let handle = handle.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        let weak = handle.current_weak();
-        let Some(inst) = weak.upgrade() else {
-            return;
-        };
-        let _ = inst.set_property("caps_lock", Value::Bool(caps_lock));
-    });
+    update_live_ui(
+        handle,
+        move |snap| snap.caps_lock = caps_lock,
+        move |inst| set_prop_bool(inst, "caps_lock", caps_lock),
+    );
 }
 
 /// Schedules a non-fatal power status or error banner update on the active Slint UI instance.
 pub fn push_power_status(handle: &UiHandle, message: String, is_error: bool) {
-    handle.mutate_snapshot(|snap| {
-        snap.status_message = message.clone();
-        snap.is_error = is_error;
-    });
+    let message_for_ui = message.clone();
+    update_live_ui(
+        handle,
+        move |snap| {
+            snap.status_message = message;
+            snap.is_error = is_error;
+        },
+        move |inst| {
+            set_prop_bool(inst, "is_error", is_error);
+            set_prop_str(inst, "status_message", &message_for_ui);
+        },
+    );
+}
+
+fn update_live_ui(
+    handle: &UiHandle,
+    update_snap: impl FnOnce(&mut UiStateSnapshot),
+    update_ui: impl FnOnce(&ComponentInstance) + Send + 'static,
+) {
+    handle.mutate_snapshot(update_snap);
 
     let handle = handle.clone();
     let _ = slint::invoke_from_event_loop(move || {
         let weak = handle.current_weak();
-        let Some(inst) = weak.upgrade() else {
-            return;
-        };
-        let _ = inst.set_property("is_error", Value::Bool(is_error));
-        let _ = inst.set_property("status_message", Value::String(SharedString::from(message)));
+        if let Some(inst) = weak.upgrade() {
+            update_ui(&inst);
+        }
     });
+}
+
+fn set_snapshot_authenticating(snap: &mut UiStateSnapshot) {
+    snap.is_error = false;
+    snap.is_authenticating = true;
+    snap.auth_state = "authenticating".to_string();
+    snap.status_message.clear();
+}
+
+fn apply_authenticating_props(inst: &ComponentInstance) {
+    set_prop_str(inst, "input_value", "");
+    set_prop_bool(inst, "is_error", false);
+    set_prop_bool(inst, "is_authenticating", true);
+    set_prop_str(inst, "auth_state", "authenticating");
+    set_prop_str(inst, "status_message", "");
+}
+
+fn set_snapshot_idle(snap: &mut UiStateSnapshot) {
+    snap.is_authenticating = false;
+    snap.is_error = false;
+    snap.auth_state = "idle".to_string();
+    snap.prompt_mode = "none".to_string();
+    snap.prompt_label = "Password".to_string();
+    snap.status_message.clear();
+}
+
+fn apply_idle_props(inst: &ComponentInstance) {
+    set_prop_str(inst, "input_value", "");
+    set_prop_bool(inst, "is_authenticating", false);
+    set_prop_bool(inst, "is_error", false);
+    set_prop_str(inst, "auth_state", "idle");
+    set_prop_str(inst, "prompt_mode", "none");
+    set_prop_str(inst, "prompt_label", "Password");
+    set_prop_str(inst, "status_message", "");
+}
+
+fn set_prop_str(inst: &ComponentInstance, name: &str, value: &str) {
+    let _ = inst.set_property(name, Value::String(SharedString::from(value)));
+}
+
+fn set_prop_bool(inst: &ComponentInstance, name: &str, value: bool) {
+    let _ = inst.set_property(name, Value::Bool(value));
 }
 
 /// Formats localized `time_text` and `date_text`, falling back cleanly to `POSIX` and safe defaults.
@@ -870,7 +831,7 @@ fn extract_string(value: Option<&Value>) -> String {
 
 fn extract_i32(value: Option<&Value>) -> i32 {
     match value {
-        Some(Value::Number(n)) => *n as i32,
+        Some(Value::Number(n)) if n.is_finite() => *n as i32,
         _ => -1,
     }
 }

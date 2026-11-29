@@ -46,7 +46,6 @@ pub fn is_relevant_theme_path(path: &Path) -> bool {
     };
 
     if file_name.starts_with('.')
-        || file_name.starts_with(".#")
         || file_name.ends_with('~')
         || file_name.ends_with(".swp")
         || file_name.ends_with(".swo")
@@ -169,12 +168,24 @@ fn reload_theme_on_ui_thread(
     }
 }
 
-fn report_reload_error(ui_handle: &UiHandle, full_error: &str) {
-    error!(error = %full_error, "hot-reload compilation/validation failed; keeping preview alive");
-    let first_line = full_error
+/// Extracts a concise single-line summary from a multi-line compilation or validation error.
+pub fn format_reload_error_notice(full_error: &str) -> String {
+    let detail = full_error
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        .filter(|line| !line.is_empty())
+        .find(|line| !line.ends_with(':'))
+        .or_else(|| {
+            full_error
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        })
         .unwrap_or("Theme reload error");
-    ui_handle.push_fallback_notice(format!("Hot-reload error: {first_line}"));
+    format!("Hot-reload error: {detail}")
+}
+
+fn report_reload_error(ui_handle: &UiHandle, full_error: &str) {
+    error!(error = %full_error, "hot-reload compilation/validation failed; keeping preview alive");
+    ui_handle.push_fallback_notice(format_reload_error_notice(full_error));
 }

@@ -247,19 +247,20 @@ pub fn parse_desktop_session(
         return Ok(None);
     }
 
-    if let Some(entry_type) = section_attr(&section, "Type")
+    if let Some(entry_type) = section.attr("Type")
         && entry_type != "Application"
     {
         return Ok(None);
     }
 
-    if let Some(try_exec) = section_attr(&section, "TryExec")
+    if let Some(try_exec) = section.attr("TryExec")
         && !is_executable_in_path(try_exec, path_env)
     {
         return Ok(None);
     }
 
-    let exec_raw = section_attr(&section, "Exec")
+    let exec_raw = section
+        .attr("Exec")
         .ok_or_else(|| SessionError::InvalidExec(path.to_path_buf()))?;
     let argv =
         parse_exec_line(exec_raw).ok_or_else(|| SessionError::InvalidExec(path.to_path_buf()))?;
@@ -267,12 +268,14 @@ pub fn parse_desktop_session(
         return Err(SessionError::InvalidExec(path.to_path_buf()));
     }
 
-    let name = section_attr(&section, "Name")
+    let name = section
+        .attr("Name")
         .filter(|val| !val.trim().is_empty())
         .unwrap_or(&id)
         .to_string();
 
-    let desktop_names = section_attr(&section, "DesktopNames")
+    let desktop_names = section
+        .attr("DesktopNames")
         .map(|raw| {
             raw.split(';')
                 .map(str::trim)
@@ -291,12 +294,10 @@ pub fn parse_desktop_session(
     }))
 }
 
-fn section_attr<'a, T: AsRef<str>>(section: &AttrSelector<'a, T>, key: &str) -> Option<&'a str> {
-    section.attr(key)
-}
-
 fn attr_is_true<T: AsRef<str>>(section: &AttrSelector<'_, T>, key: &str) -> bool {
-    section_attr(section, key).is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    section
+        .attr(key)
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
 }
 
 /// Parses an XDG `Exec=` string without shell execution, stripping field codes via `shlex`.
@@ -321,11 +322,16 @@ pub fn parse_exec_line(exec_raw: &str) -> Option<Vec<String>> {
     Some(cleaned)
 }
 
-fn is_standalone_field_code(token: &str) -> bool {
+const fn is_xdg_field_code(ch: char) -> bool {
     matches!(
-        token,
-        "%f" | "%F" | "%u" | "%U" | "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m"
+        ch,
+        'f' | 'F' | 'u' | 'U' | 'i' | 'c' | 'k' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm'
     )
+}
+
+fn is_standalone_field_code(token: &str) -> bool {
+    let mut chars = token.chars();
+    matches!((chars.next(), chars.next(), chars.next()), (Some('%'), Some(code), None) if is_xdg_field_code(code))
 }
 
 fn expand_field_codes(token: &str) -> String {
@@ -343,7 +349,7 @@ fn expand_field_codes(token: &str) -> String {
                 chars.next();
                 out.push('%');
             }
-            Some('f' | 'F' | 'u' | 'U' | 'i' | 'c' | 'k' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm') => {
+            Some(code) if is_xdg_field_code(code) => {
                 chars.next();
             }
             _ => out.push('%'),

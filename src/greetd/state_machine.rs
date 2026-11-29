@@ -272,10 +272,10 @@ impl<T: GreetdTransport> GreetdStateMachine<T> {
                             continue;
                         }
 
-                        let mode = match auth_message_type {
-                            AuthMessageType::Visible => PromptMode::Visible,
-                            AuthMessageType::Secret => PromptMode::Secret,
-                            AuthMessageType::Info | AuthMessageType::Error => PromptMode::Secret,
+                        let mode = if matches!(auth_message_type, AuthMessageType::Visible) {
+                            PromptMode::Visible
+                        } else {
+                            PromptMode::Secret
                         };
                         self.state = MachineState::AwaitingPrompt { launch };
                         emit(AuthUpdate::Prompt {

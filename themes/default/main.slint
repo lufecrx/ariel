@@ -188,7 +188,7 @@ export component GreeterWindow inherits Window {
             : "No sessions found";
 
     function submit-current() {
-        if (root.is_authenticating) {
+        if (root.is_authenticating || root.prompt_mode == "info") {
             return;
         }
         if (root.auth_state == "prompting") {

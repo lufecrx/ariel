@@ -133,7 +133,7 @@ Handle both 1-step logins and multi-step PAM challenges seamlessly:
   * Bind `Key.Escape` on root `FocusScope` to `root.cancel_login()`.
   * Keep focusable elements reachable via `Tab` (input, session selector, power chips).
 * **Safe Avatar Rendering:** Always guard `Image` behind `user.has_avatar` and provide a vector/initials placeholder when `false` (`accounts-daemon` off or `/usr/share/pixmaps/faces/` absent).
-* **Responsive Centering (`cage -m extend`):** Avoid hardcoding elements off screen edges; center your login card inside flexible layouts so it adapts cleanly across single displays and multi-display bounding boxes.
+* **Responsive Centering (Multi-Monitor & Ultrawide):** Avoid hardcoding elements off screen edges; center your login card inside flexible layouts so it adapts cleanly across single displays and extended multi-display bounding boxes (such as `cage -m extend`).
 * **Conditional Power Buttons:** Gate power controls with `if (root.can_shutdown)`, `if (root.can_reboot)`, `if (root.can_suspend)`, and `if (root.can_hibernate)`.
 
 ---
@@ -141,7 +141,7 @@ Handle both 1-step logins and multi-step PAM challenges seamlessly:
 ## 5. Developer & CI Tooling
 
 ### Headless Contract Validation (No Display Server Required)
-Validate `theme.toml`, `.slint` compilation, Contract v1 properties/callbacks, and `UserInfo`/`SessionInfo` struct compatibility cleanly in terminal or CI pipelines:
+Validate `theme.toml`, `.slint` compilation, Contract v1 properties/callbacks, writable `in-out` `input_value`, and `UserInfo`/`SessionInfo` struct compatibility cleanly in terminal or CI pipelines:
 
 ```bash
 ariel --validate-theme ./my-theme

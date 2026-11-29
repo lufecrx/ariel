@@ -1,4 +1,4 @@
-//! Security and hardening audit tests for Phase 4 (`Zeroizing`, redactions, `input_value`
+//! Security and hardening audit tests (`Zeroizing`, redactions, `input_value`
 //! clearing, zero unsafe code, zero production panics, and no secret logging).
 
 use std::fs;

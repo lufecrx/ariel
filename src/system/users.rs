@@ -1,7 +1,7 @@
 //! System user and unprivileged avatar discovery (`AccountsService` + `/etc/passwd` fallback).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 use tracing::{debug, warn};
@@ -157,10 +157,7 @@ pub async fn discover_users_accounts_service(
         }
 
         let username = user_proxy.user_name().await?;
-        if username.is_empty()
-            || username == "nobody"
-            || is_hidden_user(&username, &config.hide_users)
-        {
+        if !is_eligible_username(&username, &config.hide_users) {
             continue;
         }
 
@@ -280,7 +277,7 @@ pub fn parse_passwd(content: &str, bounds: UidBounds, hide_users: &[String]) -> 
         }
 
         let username = fields[0].trim();
-        if username.is_empty() || username == "nobody" || is_hidden_user(username, hide_users) {
+        if !is_eligible_username(username, hide_users) {
             continue;
         }
 
@@ -323,20 +320,25 @@ pub fn resolve_avatar_path(
     show_avatars: bool,
     faces_dir: &Path,
 ) -> Option<PathBuf> {
-    if !show_avatars || username.is_empty() || username.contains('/') || username.contains("..") {
+    if !show_avatars
+        || username.is_empty()
+        || username.contains('\0')
+        || username.contains('/')
+        || username.contains("..")
+    {
         return None;
     }
 
     if let Some(icon) = icon_file.map(str::trim).filter(|s| !s.is_empty()) {
         let candidate = Path::new(icon);
-        if !candidate.starts_with("/home") && is_readable_file(candidate) {
+        if is_safe_icon_file(candidate) {
             return Some(candidate.to_path_buf());
         }
     }
 
     for suffix in ["", ".png", ".jpg", ".jpeg"] {
         let candidate = faces_dir.join(format!("{username}{suffix}"));
-        if is_readable_file(&candidate) {
+        if is_safe_icon_file(&candidate) {
             return Some(candidate);
         }
     }
@@ -344,8 +346,42 @@ pub fn resolve_avatar_path(
     None
 }
 
+fn is_eligible_username(username: &str, hide_users: &[String]) -> bool {
+    !username.is_empty() && username != "nobody" && !is_hidden_user(username, hide_users)
+}
+
 fn is_hidden_user(username: &str, hide_users: &[String]) -> bool {
     hide_users.iter().any(|hidden| hidden == username)
+}
+
+fn is_safe_icon_file(path: &Path) -> bool {
+    if path.as_os_str().to_string_lossy().contains('\0')
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        || path.starts_with("/home")
+    {
+        return false;
+    }
+
+    // Reject symlinks targeting `/home` before opening to avoid probing private home paths.
+    if let Ok(target) = fs::read_link(path) {
+        let resolved = if target.is_absolute() {
+            target
+        } else {
+            path.parent()
+                .map_or_else(|| target.clone(), |dir| dir.join(&target))
+        };
+        if resolved.starts_with("/home")
+            || resolved
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+        {
+            return false;
+        }
+    }
+
+    is_readable_file(path)
 }
 
 fn is_readable_file(path: &Path) -> bool {

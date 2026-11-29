@@ -21,16 +21,12 @@ use ariel::ui::bridge::{
     bind_callbacks_with_handle, format_clock_texts, parse_chrono_locale,
 };
 use ariel::ui::fallback::{compile_embedded_default, embedded_main_source};
-use ariel::ui::hot_reload::is_relevant_theme_path;
+use ariel::ui::hot_reload::{format_reload_error_notice, is_relevant_theme_path};
 use ariel::ui::loader::load_greeter_ui;
 use ariel::ui::validator::{
     ensure_headless_platform, validate_component_definition, validate_instance_structs,
     validate_source, validate_theme_dir,
 };
-
-fn ensure_headless_slint_platform() {
-    ensure_headless_platform();
-}
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -55,7 +51,7 @@ impl Drop for TempDir {
 
 #[test]
 fn embedded_default_theme_compiles_and_satisfies_contract_v1() {
-    ensure_headless_slint_platform();
+    ensure_headless_platform();
     let def = compile_embedded_default().unwrap();
     validate_component_definition(&def).unwrap();
 
@@ -144,7 +140,7 @@ fn validator_rejects_syntax_errors_missing_props_wrong_types_and_missing_callbac
 
 #[test]
 fn validator_catches_incompatible_userinfo_struct_schema() {
-    ensure_headless_slint_platform();
+    ensure_headless_platform();
     let valid = embedded_main_source().unwrap();
     // Corrupt UserInfo by dropping `has_avatar` and changing `avatar` usage
     let bad_struct = valid
@@ -157,8 +153,24 @@ fn validator_catches_incompatible_userinfo_struct_schema() {
 }
 
 #[test]
+fn validator_rejects_output_only_input_value_property() {
+    ensure_headless_platform();
+    let valid = embedded_main_source().unwrap();
+    let output_only_input = valid
+        .replace(
+            "in-out property <string> input_value: \"\";",
+            "out property <string> input_value: \"\";",
+        )
+        .replace("text <=> root.input_value;", "text: \"\";");
+    let def = validate_source(&output_only_input, Path::new("readonly_input.slint")).unwrap();
+    let instance = def.create().unwrap();
+    let res = validate_instance_structs(&instance);
+    assert!(matches!(res, Err(UiError::ContractViolation(_))));
+}
+
+#[test]
 fn loader_falls_back_cleanly_on_broken_external_themes_and_respects_fallback_flag() {
-    ensure_headless_slint_platform();
+    ensure_headless_platform();
     let temp = TempDir::new("ariel-loader");
     let themes_root = temp.path.join("themes");
     let broken_theme = themes_root.join("broken");
@@ -273,7 +285,7 @@ fn clock_formatter_supports_locales_and_falls_back_gracefully() {
 
 #[test]
 fn external_theme_supports_subcomponent_imports_and_nested_entry() {
-    ensure_headless_slint_platform();
+    ensure_headless_platform();
     let temp = TempDir::new("ariel-ext-imports");
     let themes_root = temp.path.join("themes");
     let custom_dir = themes_root.join("custom");
@@ -312,7 +324,7 @@ fn external_theme_supports_subcomponent_imports_and_nested_entry() {
 #[test]
 fn fallback_handles_missing_manifest_missing_entry_symlink_escape_broken_import_and_bad_session_struct()
  {
-    ensure_headless_slint_platform();
+    ensure_headless_platform();
     let temp = TempDir::new("ariel-fallback-matrix");
     let themes_root = temp.path.join("themes");
     let outside_dir = temp.path.join("outside");
@@ -417,7 +429,7 @@ fn validate_theme_dir_accepts_repo_default_theme() {
 
 #[test]
 fn ui_handle_preserves_non_secret_state_across_instance_swaps() {
-    ensure_headless_slint_platform();
+    ensure_headless_platform();
     let def1 = compile_embedded_default().unwrap();
     let inst1 = def1.create().unwrap();
 
@@ -536,4 +548,20 @@ fn hot_reload_path_filter_ignores_editor_swap_files_and_accepts_theme_assets() {
     )));
     assert!(!is_relevant_theme_path(Path::new("/tmp/theme/.git/index")));
     assert!(!is_relevant_theme_path(Path::new("/tmp/theme/README.md")));
+}
+
+#[test]
+fn hot_reload_error_notice_skips_generic_multiline_header() {
+    let compile_err = UiError::CompileFailed("main.slint:12:5: Syntax error".to_string());
+    assert_eq!(
+        format_reload_error_notice(&compile_err.to_string()),
+        "Hot-reload error: main.slint:12:5: Syntax error"
+    );
+
+    let contract_err =
+        UiError::ContractViolation(vec!["missing required property 'caps_lock'".to_string()]);
+    assert_eq!(
+        format_reload_error_notice(&contract_err.to_string()),
+        "Hot-reload error: missing required property 'caps_lock'"
+    );
 }

@@ -29,7 +29,7 @@ use ariel::config::{
 };
 use ariel::greetd::protocol::{GreetdTransport, MockGreetdTransport, UnixGreetdTransport};
 use ariel::greetd::state_machine::{
-    AuthSubmission, AuthUpdate, GreetdStateMachine, PamResponseInput,
+    AuthSubmission, AuthUpdate, GreetdStateMachine, PamResponseInput, StateMachineError,
 };
 use ariel::system::leds::read_system_caps_lock;
 use ariel::system::power::{
@@ -44,6 +44,7 @@ use ariel::ui::bridge::{
 use ariel::ui::hot_reload::{run_hot_reload_loop, set_active_ui_instance, start_theme_watcher};
 use ariel::ui::loader::{load_greeter_ui, resolve_watch_dir};
 use ariel::ui::validator::validate_theme_dir;
+use notify::RecommendedWatcher;
 
 /// Ariel — Modular, secure, and lightweight Wayland login greeter for `greetd`.
 #[derive(Debug, Parser)]
@@ -185,83 +186,26 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // Dedicated clock ticker running off the main UI thread.
-    let clock_handle = ui_handle.clone();
-    let behavior_cfg = config.behavior.clone();
-    runtime.spawn(async move {
-        run_clock_loop(clock_handle, behavior_cfg, time_text, date_text).await;
-    });
-
-    // Best-effort sysfs Caps Lock LED monitor running off the main UI thread.
-    let leds_handle = ui_handle.clone();
-    runtime.spawn(async move {
-        run_caps_lock_loop(leds_handle, caps_lock).await;
-    });
-
-    // Dedicated authentication and session orchestration task.
-    let auth_handle = ui_handle.clone();
-    let mock_mode = cli.mock;
-    let backend_config = config.clone();
-    runtime.spawn(async move {
-        if mock_mode {
-            let transport = MockGreetdTransport::default();
-            run_backend_loop(
-                auth_handle,
-                cmd_rx,
-                transport,
-                sessions,
-                backend_config,
-                state,
-                true,
-            )
-            .await;
-        } else {
-            match UnixGreetdTransport::from_env() {
-                Ok(transport) => {
-                    run_backend_loop(
-                        auth_handle,
-                        cmd_rx,
-                        transport,
-                        sessions,
-                        backend_config,
-                        state,
-                        false,
-                    )
-                    .await;
-                }
-                Err(err) => {
-                    error!(error = %err, "GREETD_SOCK unavailable");
-                    push_auth_update(
-                        &auth_handle,
-                        AuthUpdate::Failed {
-                            message: "GREETD_SOCK is not set (use --mock for local preview)"
-                                .to_string(),
-                            clear_input: true,
-                        },
-                    );
-                }
-            }
-        }
-    });
+    // Dedicated clock, Caps Lock LED, and greetd backend tasks off the main UI thread.
+    spawn_clock_and_led_tasks(
+        &runtime,
+        &ui_handle,
+        &config.behavior,
+        time_text,
+        date_text,
+        caps_lock,
+    );
+    spawn_backend_task(
+        &runtime, &ui_handle, cmd_rx, sessions, &config, state, cli.mock,
+    );
 
     // Keep watcher alive for the duration of the event loop when `--hot-reload` is enabled.
-    let _watcher = if let Some(dir) = watch_dir {
-        let (reload_tx, reload_rx) = mpsc::unbounded_channel();
-        match start_theme_watcher(dir.clone(), reload_tx) {
-            Ok(watcher) => {
-                runtime.spawn(async move {
-                    run_hot_reload_loop(reload_rx, dir, cmd_tx, ui_handle).await;
-                });
-                Some(watcher)
-            }
-            Err(err) => {
-                error!(error = %err, "failed to start theme hot-reload watcher");
-                runtime.shutdown_timeout(Duration::from_millis(250));
-                return ExitCode::FAILURE;
-            }
+    let _watcher = match setup_hot_reload(&runtime, watch_dir, cmd_tx, ui_handle) {
+        Ok(watcher) => watcher,
+        Err(()) => {
+            runtime.shutdown_timeout(Duration::from_millis(250));
+            return ExitCode::FAILURE;
         }
-    } else {
-        None
     };
 
     if let Err(err) = slint::set_xdg_app_id("ariel") {
@@ -298,6 +242,106 @@ fn main() -> ExitCode {
 
     runtime.shutdown_timeout(Duration::from_millis(250));
     ExitCode::SUCCESS
+}
+
+fn spawn_clock_and_led_tasks(
+    runtime: &tokio::runtime::Runtime,
+    ui_handle: &UiHandle,
+    behavior: &ariel::config::BehaviorConfig,
+    time_text: String,
+    date_text: String,
+    caps_lock: bool,
+) {
+    let clock_handle = ui_handle.clone();
+    let behavior_cfg = behavior.clone();
+    runtime.spawn(async move {
+        run_clock_loop(clock_handle, behavior_cfg, time_text, date_text).await;
+    });
+
+    let leds_handle = ui_handle.clone();
+    runtime.spawn(async move {
+        run_caps_lock_loop(leds_handle, caps_lock).await;
+    });
+}
+
+fn spawn_backend_task(
+    runtime: &tokio::runtime::Runtime,
+    ui_handle: &UiHandle,
+    cmd_rx: UnboundedReceiver<UiCommand>,
+    sessions: Vec<SessionEntry>,
+    config: &Config,
+    state: GreeterState,
+    mock_mode: bool,
+) {
+    let auth_handle = ui_handle.clone();
+    let backend_config = config.clone();
+    runtime.spawn(async move {
+        if mock_mode {
+            let transport = MockGreetdTransport::default();
+            run_backend_loop(
+                auth_handle,
+                cmd_rx,
+                transport,
+                sessions,
+                backend_config,
+                state,
+                true,
+            )
+            .await;
+            return;
+        }
+
+        match UnixGreetdTransport::from_env() {
+            Ok(transport) => {
+                run_backend_loop(
+                    auth_handle,
+                    cmd_rx,
+                    transport,
+                    sessions,
+                    backend_config,
+                    state,
+                    false,
+                )
+                .await;
+            }
+            Err(err) => {
+                error!(error = %err, "GREETD_SOCK unavailable");
+                push_auth_update(
+                    &auth_handle,
+                    AuthUpdate::Failed {
+                        message: "GREETD_SOCK is not set (use --mock for local preview)"
+                            .to_string(),
+                        clear_input: true,
+                    },
+                );
+            }
+        }
+    });
+}
+
+fn setup_hot_reload(
+    runtime: &tokio::runtime::Runtime,
+    watch_dir: Option<PathBuf>,
+    cmd_tx: mpsc::UnboundedSender<UiCommand>,
+    ui_handle: UiHandle,
+) -> Result<Option<RecommendedWatcher>, ()> {
+    let Some(dir) = watch_dir else {
+        return Ok(None);
+    };
+
+    let (reload_tx, reload_rx) = mpsc::unbounded_channel();
+    match start_theme_watcher(dir.clone(), reload_tx) {
+        Ok(watcher) => {
+            runtime.spawn(async move {
+                run_hot_reload_loop(reload_rx, dir, cmd_tx, ui_handle).await;
+            });
+            Ok(Some(watcher))
+        }
+        Err(err) => {
+            error!(error = %err, "failed to start theme hot-reload watcher");
+            Err(())
+        }
+    }
 }
 
 fn run_validate_theme(path: &Path) -> ExitCode {
@@ -435,10 +479,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                     })
                     .await;
 
-                if let Err(err) = res {
-                    warn!(error = %err, "greetd submit_login failed");
-                }
-
+                log_and_recover_auth_error(&handle, res, "submit_login");
                 if started {
                     finish_authenticated_session(
                         &config,
@@ -461,10 +502,7 @@ async fn run_backend_loop<T: GreetdTransport>(
                     })
                     .await;
 
-                if let Err(err) = res {
-                    warn!(error = %err, "greetd submit_auth_response failed");
-                }
-
+                log_and_recover_auth_error(&handle, res, "submit_auth_response");
                 if started {
                     finish_authenticated_session(
                         &config,
@@ -477,6 +515,8 @@ async fn run_backend_loop<T: GreetdTransport>(
                 }
             }
             UiCommand::CancelLogin => {
+                active_username = None;
+                active_session_id = None;
                 machine
                     .cancel_login(|update| {
                         push_auth_update(&handle, update);
@@ -485,6 +525,8 @@ async fn run_backend_loop<T: GreetdTransport>(
             }
             UiCommand::SelectUser { .. } => {
                 if machine.is_awaiting_prompt() {
+                    active_username = None;
+                    active_session_id = None;
                     machine
                         .cancel_login(|update| {
                             push_auth_update(&handle, update);
@@ -566,19 +608,39 @@ fn finish_authenticated_session(
     });
 }
 
+fn log_and_recover_auth_error(
+    handle: &UiHandle,
+    res: Result<(), StateMachineError>,
+    step_name: &str,
+) {
+    if let Err(err) = res {
+        warn!(error = %err, step = step_name, "greetd auth step failed");
+        // Ensure non-transport state errors also clear `is_authenticating` on the UI thread.
+        match err {
+            StateMachineError::NotAwaitingPrompt => {
+                push_auth_update(handle, AuthUpdate::Cancelled);
+            }
+            StateMachineError::UnexpectedAuthMessage => {
+                push_auth_update(
+                    handle,
+                    AuthUpdate::Failed {
+                        message: err.to_string(),
+                        clear_input: true,
+                    },
+                );
+            }
+            StateMachineError::Transport(_) => {}
+        }
+    }
+}
+
 fn resolve_initial_user_index(users: &[SystemUser], state: &GreeterState, config: &Config) -> i32 {
-    if users.is_empty() {
-        return -1;
-    }
-
-    if config.behavior.remember_last_user
-        && let Some(last) = state.last_user.as_deref()
-        && let Some(pos) = users.iter().position(|user| user.username == last)
-    {
-        return i32::try_from(pos).unwrap_or(0);
-    }
-
-    0
+    resolve_initial_index(
+        users,
+        config.behavior.remember_last_user,
+        state.last_user.as_deref(),
+        |user| user.username.as_str(),
+    )
 }
 
 fn resolve_initial_session_index(
@@ -586,13 +648,27 @@ fn resolve_initial_session_index(
     state: &GreeterState,
     config: &Config,
 ) -> i32 {
-    if sessions.is_empty() {
+    resolve_initial_index(
+        sessions,
+        config.behavior.remember_last_session,
+        state.last_session_id.as_deref(),
+        |session| session.id.as_str(),
+    )
+}
+
+fn resolve_initial_index<T>(
+    items: &[T],
+    remember: bool,
+    saved_key: Option<&str>,
+    key_fn: impl Fn(&T) -> &str,
+) -> i32 {
+    if items.is_empty() {
         return -1;
     }
 
-    if config.behavior.remember_last_session
-        && let Some(last_id) = state.last_session_id.as_deref()
-        && let Some(pos) = sessions.iter().position(|session| session.id == last_id)
+    if remember
+        && let Some(target) = saved_key
+        && let Some(pos) = items.iter().position(|item| key_fn(item) == target)
     {
         return i32::try_from(pos).unwrap_or(0);
     }

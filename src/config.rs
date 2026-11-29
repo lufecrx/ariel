@@ -6,6 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -191,52 +192,20 @@ impl Config {
     pub fn load(override_path: Option<&Path>) -> Result<Self, ConfigError> {
         match override_path {
             Some(path) => Self::load_from_file(path),
-            None => {
-                let default_path = Path::new(DEFAULT_CONFIG_PATH);
-                match fs::read_to_string(default_path) {
-                    Ok(content) => {
-                        toml::from_str(&content).map_err(|source| ConfigError::TomlParse {
-                            path: default_path.to_path_buf(),
-                            source,
-                        })
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-                    Err(source) => Err(ConfigError::Io {
-                        path: default_path.to_path_buf(),
-                        source,
-                    }),
-                }
-            }
+            None => read_optional_toml_file(Path::new(DEFAULT_CONFIG_PATH)),
         }
     }
 
     /// Loads configuration unconditionally from a specific file path.
     pub fn load_from_file(path: &Path) -> Result<Self, ConfigError> {
-        let content = fs::read_to_string(path).map_err(|source| ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        toml::from_str(&content).map_err(|source| ConfigError::TomlParse {
-            path: path.to_path_buf(),
-            source,
-        })
+        read_toml_file(path)
     }
 }
 
 impl GreeterState {
     /// Loads persisted greeter state from `path`, returning `Default` if the file is absent.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        match fs::read_to_string(path) {
-            Ok(content) => toml::from_str(&content).map_err(|source| ConfigError::TomlParse {
-                path: path.to_path_buf(),
-                source,
-            }),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(source) => Err(ConfigError::Io {
-                path: path.to_path_buf(),
-                source,
-            }),
-        }
+        read_optional_toml_file(path)
     }
 
     /// Atomically writes state to `path` via a same-directory temporary file and `rename`.
@@ -262,26 +231,15 @@ impl GreeterState {
             .create_new(true)
             .mode(0o640)
             .open(&tmp_path)
-            .map_err(|source| ConfigError::Io {
-                path: tmp_path.clone(),
-                source,
-            })?;
+            .map_err(|source| io_error(&tmp_path, source))?;
 
         let write_result = (|| -> Result<(), ConfigError> {
             file.write_all(serialized.as_bytes())
-                .map_err(|source| ConfigError::Io {
-                    path: tmp_path.clone(),
-                    source,
-                })?;
-            file.sync_all().map_err(|source| ConfigError::Io {
-                path: tmp_path.clone(),
-                source,
-            })?;
+                .map_err(|source| io_error(&tmp_path, source))?;
+            file.sync_all()
+                .map_err(|source| io_error(&tmp_path, source))?;
             drop(file);
-            fs::rename(&tmp_path, path).map_err(|source| ConfigError::Io {
-                path: path.to_path_buf(),
-                source,
-            })
+            fs::rename(&tmp_path, path).map_err(|source| io_error(path, source))
         })();
 
         if write_result.is_err() {
@@ -289,6 +247,32 @@ impl GreeterState {
         }
 
         write_result
+    }
+}
+
+fn io_error(path: &Path, source: std::io::Error) -> ConfigError {
+    ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn read_toml_file<T: DeserializeOwned>(path: &Path) -> Result<T, ConfigError> {
+    let content = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
+    toml::from_str(&content).map_err(|source| ConfigError::TomlParse {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn read_optional_toml_file<T: DeserializeOwned + Default>(path: &Path) -> Result<T, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(content) => toml::from_str(&content).map_err(|source| ConfigError::TomlParse {
+            path: path.to_path_buf(),
+            source,
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(source) => Err(io_error(path, source)),
     }
 }
 
@@ -349,10 +333,10 @@ pub fn resolve_theme_dir(
     let candidate = canonical_root.join(name_or_path);
     let canonical_target = canonicalize_existing_dir(&candidate, name_or_path)?;
 
-    if !canonical_target.starts_with(&canonical_root) {
+    if canonical_target == canonical_root || !canonical_target.starts_with(&canonical_root) {
         return Err(ConfigError::InvalidThemePath {
             input: name_or_path.to_string(),
-            reason: "resolved theme directory escapes themes root",
+            reason: "resolved theme directory escapes or matches themes root",
         });
     }
 

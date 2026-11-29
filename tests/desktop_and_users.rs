@@ -265,6 +265,23 @@ fn avatar_lookup_ignores_home_paths_and_resolves_faces_dir() {
         ),
         Some(custom_icon)
     );
+
+    // Traversal and symlinks targeting `/home` must be rejected without probing `/home`.
+    assert_eq!(
+        resolve_avatar_path("bob", Some("/tmp/../home/bob/.face"), true, &faces_dir),
+        None
+    );
+    let symlinked_home_icon = temp.path.join("symlinked-face.png");
+    symlink("/home/bob/.face", &symlinked_home_icon).unwrap();
+    assert_eq!(
+        resolve_avatar_path(
+            "bob",
+            Some(&symlinked_home_icon.to_string_lossy()),
+            true,
+            &faces_dir
+        ),
+        None
+    );
 }
 
 #[test]
@@ -339,6 +356,10 @@ fn config_loading_atomic_state_and_theme_path_traversal_protection() {
         resolve_theme_dir("default", &themes_root, false, false).unwrap(),
         fs::canonicalize(&default_theme).unwrap()
     );
+    assert!(matches!(
+        resolve_theme_dir(".", &themes_root, true, false),
+        Err(ConfigError::InvalidThemePath { .. })
+    ));
     assert!(matches!(
         resolve_theme_dir("../outside", &themes_root, true, true),
         Err(ConfigError::InvalidThemePath { .. })

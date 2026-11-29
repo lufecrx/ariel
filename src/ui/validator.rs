@@ -175,11 +175,12 @@ pub fn validate_component_definition(definition: &ComponentDefinition) -> Result
     Ok(())
 }
 
-/// Verifies `UserInfo` and `SessionInfo` struct field compatibility on a live `ComponentInstance`.
+/// Verifies `UserInfo` and `SessionInfo` struct compatibility and writable `input_value`
+/// on a live `ComponentInstance`.
 ///
 /// `ComponentDefinition::properties()` reports array properties as `ValueType::Model` without
-/// inspecting inner struct schemas. Probing one dummy `UserInfo` and `SessionInfo` row catches
-/// mismatched or missing struct fields before the window is shown.
+/// inspecting inner struct schemas, and does not distinguish `out`-only properties from `in-out`.
+/// Probing dummy rows and writing `input_value` catches mismatches before the window is shown.
 pub fn validate_instance_structs(instance: &ComponentInstance) -> Result<(), UiError> {
     let probe_user = Struct::from_iter([
         ("username".to_string(), Value::String(SharedString::new())),
@@ -212,11 +213,42 @@ pub fn validate_instance_structs(instance: &ComponentInstance) -> Result<(), UiE
         )]));
     }
 
+    if let Err(err) = instance.set_property("input_value", Value::String(SharedString::new())) {
+        return Err(UiError::ContractViolation(vec![format!(
+            "input_value property must be writable (in-out): {err}"
+        )]));
+    }
+
     // Reset probed models back to empty before populating real state.
     let _ = instance.set_property("users", Value::Model(ModelRc::default()));
     let _ = instance.set_property("sessions", Value::Model(ModelRc::default()));
 
     Ok(())
+}
+
+/// Parses `theme.toml`, compiles the theme entrypoint, and validates Contract v1 definitions.
+pub fn compile_theme_dir(
+    theme_dir: &Path,
+) -> Result<(ThemeManifest, ComponentDefinition), UiError> {
+    let (manifest, entry_path) = parse_and_validate_manifest(theme_dir)?;
+
+    let mut compiler = Compiler::default();
+    compiler.set_include_paths(vec![theme_dir.to_path_buf()]);
+
+    let result = spin_on::spin_on(compiler.build_from_path(&entry_path));
+    let definition = validate_compilation_result(&result)?;
+    Ok((manifest, definition))
+}
+
+/// Instantiates a validated `ComponentDefinition` and verifies runtime struct/property compatibility.
+pub fn instantiate_and_validate(
+    definition: &ComponentDefinition,
+) -> Result<ComponentInstance, UiError> {
+    let instance = definition
+        .create()
+        .map_err(|err| UiError::Instantiate(err.to_string()))?;
+    validate_instance_structs(&instance)?;
+    Ok(instance)
 }
 
 struct HeadlessSoftwarePlatform;
@@ -234,19 +266,8 @@ pub fn ensure_headless_platform() {
 
 /// Compiles and validates a theme directory against Contract v1 without needing a display server.
 pub fn validate_theme_dir(theme_dir: &Path) -> Result<ThemeManifest, UiError> {
-    let (manifest, entry_path) = parse_and_validate_manifest(theme_dir)?;
-
-    let mut compiler = Compiler::default();
-    compiler.set_include_paths(vec![theme_dir.to_path_buf()]);
-
-    let result = spin_on::spin_on(compiler.build_from_path(&entry_path));
-    let definition = validate_compilation_result(&result)?;
-
+    let (manifest, definition) = compile_theme_dir(theme_dir)?;
     ensure_headless_platform();
-    let instance = definition
-        .create()
-        .map_err(|err| UiError::Instantiate(err.to_string()))?;
-    validate_instance_structs(&instance)?;
-
+    let _instance = instantiate_and_validate(&definition)?;
     Ok(manifest)
 }

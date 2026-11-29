@@ -139,10 +139,10 @@ pub async fn query_power_capabilities(conn: &Connection) -> PowerCapabilities {
     );
 
     PowerCapabilities {
-        can_shutdown: unwrap_capability("CanPowerOff", shutdown_res),
-        can_reboot: unwrap_capability("CanReboot", reboot_res),
-        can_suspend: unwrap_capability("CanSuspend", suspend_res),
-        can_hibernate: unwrap_capability("CanHibernate", hibernate_res),
+        can_shutdown: capability_allowed("CanPowerOff", shutdown_res),
+        can_reboot: capability_allowed("CanReboot", reboot_res),
+        can_suspend: capability_allowed("CanSuspend", suspend_res),
+        can_hibernate: capability_allowed("CanHibernate", hibernate_res),
     }
 }
 
@@ -190,7 +190,7 @@ async fn query_action_state(
     }
 }
 
-fn unwrap_capability(method: &str, result: zbus::Result<String>) -> bool {
+fn capability_allowed(method: &str, result: zbus::Result<String>) -> bool {
     match result {
         Ok(reply) => parse_capability_reply(&reply),
         Err(err) => {

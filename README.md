@@ -114,7 +114,7 @@ cage -d -- cargo run -- --mock
 ```
 
 In `--mock` mode:
-* `"ok"` succeeds (simulated 500ms delay) without persisting `/var/lib/ariel/state.toml` or triggering real shutdown/reboot actions.
+* `"ok"` succeeds (simulated 500ms delay) without persisting `/var/lib/ariel/state.toml` or triggering real system power actions.
 * `"2fa"` triggers a secondary masked PAM prompt (`"Verification code:"`, accepting any non-empty code).
 * `"finger"` emits an informational PAM prompt (`"Place your finger on the sensor..."`) exercising automatic `PostAuthMessageResponse { response: None }`.
 * Any other secret simulates an `AuthError` recovery.
@@ -130,7 +130,7 @@ See [`config/config.example.toml`](./config/config.example.toml) for a commented
 
 * `[theme]`: `name` (folder under `/usr/share/ariel/themes/` or explicit absolute path) and `fallback_on_error` (`true` by default).
 * `[behavior]`: `remember_last_user`, `remember_last_session`, `allow_manual_user`, `time_format`, `date_format`, `locale` (gracefully falls back to `POSIX`/`C` if unavailable).
-* `[sessions]`: `wayland_dirs`, `x11_dirs`, `enable_x11` (requires non-empty `xsession_wrapper`), `use_uwsm`.
+* `[sessions]`: `wayland_dirs`, `x11_dirs`, `enable_x11` (requires non-empty `xsession_wrapper`), `xsession_wrapper`, `use_uwsm`.
 * `[users]`: `show_avatars`, `hide_users`.
 
 Ariel persists last selected user/session atomically (same-directory temporary file + `rename`) at `/var/lib/ariel/state.toml`.
